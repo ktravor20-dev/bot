@@ -199,3 +199,14 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(read.call_count,1)
         monitor.once(self.db,now=6,reader=read,credentials=credentials)
         self.assertEqual(read.call_count,2)
+
+    def test_btc_leftover_minimum_is_explicit(self):
+        info=self.exchange_info()
+        info["symbols"][0]["filters"].append({"filterType":"NOTIONAL","minNotional":"5",
+                                               "maxNotional":"100000","applyMinToMarket":True})
+        _step,minimum,_max,notional=d.market_sell_rules(info["symbols"][0])
+        self.assertEqual(minimum,Decimal("0.000010"))
+        self.assertEqual(notional,Decimal("5"))
+        with self.assertRaisesRegex(d.UserError,r"Binance needs at least 0.00001"):
+            d.close_quantity("BTCUSDT","0.00000970","0.002",info)
+        self.assertEqual(Decimal(d.close_quantity("BTCUSDT","0.000017","0.002",info)),minimum)

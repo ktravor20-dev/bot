@@ -22,7 +22,7 @@ if(currentPage==="positions") {
   overview.innerHTML='<h2>Positions overview</h2><div><span>Tracked positions</span><strong id="chart-count">—</strong></div><div><span>Market data</span><strong>Binance Spot Demo</strong><span>Updates every few seconds</span></div>';
   container.append(chart,overview);
 }
-const state = {mode:livePage?"live":"demo", journal:null, account:null, quotes:{}, quoteTimes:{}, changes:{}, market:null, chartAt:0,
+const state = {mode:livePage?"live":"demo", journal:null, account:null, sellLimits:{}, quotes:{}, quoteTimes:{}, changes:{}, market:null, chartAt:0,
                busy:false, closeSymbol:null, closeIds:{}, notice:null};
 const number = value => value === null || value === undefined || value === "" ? null : Number(value);
 const fmt = (value, places=2) => {
@@ -189,7 +189,9 @@ function positions() {
     const card=element("article",undefined,"panel position "+sign(pnl));
     const top=element("header"), heading=element("div");
     heading.append(element("h3",p.symbol),element("span","SPOT · BUY"));
-    const badge=p.closing?"CLOSING":p.protection_state==="ACTIVE"?"PROTECTED":p.protection_state==="CHECK_DELAYED"?"CHECK DELAYED":p.protection_state?"CHECK EXITS":"OPEN";
+    const limits=state.sellLimits[p.symbol];
+    const belowLot=limits && Number(p.quantity)<Number(limits.min_qty);
+    const badge=belowLot?"LEFTOVER":p.closing?"CLOSING":p.protection_state==="ACTIVE"?"PROTECTED":p.protection_state==="CHECK_DELAYED"?"CHECK DELAYED":p.protection_state?"CHECK EXITS":"OPEN";
     top.append(heading,element("span",badge,"badge"));
     const summary=element("div",undefined,"position-pnl");
     summary.append(element("span","Unrealized P&L (est.)"),element("strong",money(pnl),sign(pnl)));
@@ -230,11 +232,14 @@ function positions() {
     };
     controls.append(chartLink);
     const button=element("button","Close Demo position","danger");
-    button.disabled=!p.closable || !state.journal.close_enabled || state.busy || !state.account || Boolean(state.accountError);
-    button.title=!state.journal.close_enabled?"Manual closing was disabled when the dashboard started.":
+    button.disabled=Boolean(belowLot) || !p.closable || !state.journal.close_enabled || state.busy || !state.account || Boolean(state.accountError);
+    button.title=belowLot?"Too small to sell. Binance Demo requires at least "+fmt(limits.min_qty,12)+" "+p.symbol.slice(0,-4)+
+      " for a market sell. This remainder is still in your account.":
+      !state.journal.close_enabled?"Manual closing was disabled when the dashboard started.":
       !state.account||state.accountError?"Waiting for a fresh verified Binance Demo account connection.":
       !p.closable?"An active protection list or an unresolved order must be reviewed first.":"Open confirmation";
     if(button.disabled&&!state.busy) actions.append(element("p",button.title,"muted close-help"));
+    if(belowLot) button.textContent="Below sell minimum";
     button.onclick=()=>{
       state.closeSymbol=p.symbol;
       $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal";
@@ -343,6 +348,13 @@ async function updateMarket() {
   }
   render();
 }
+async function sellLimitsLoop() {
+  if(state.mode!=="demo" || currentPage!=="positions") return;
+  let delay=300000;
+  try {state.sellLimits=await api("/api/sell-limits"); render();}
+  catch(_err) {delay=8000;}
+  setTimeout(sellLimitsLoop,delay);
+}
 async function quoteLoop() {
   if(state.mode==="demo" && ["market","positions","account"].includes(currentPage)) {
     try {const q=await api("/api/quotes"); updateQuotes(q); } catch(_err) {}
@@ -431,4 +443,4 @@ $("confirm-close").addEventListener("close",async()=>{
   }
 });
 $("confirm-close").addEventListener("cancel",()=>{$("confirm-close").returnValue="cancel";});
-if(!livePage){render(); journalLoop(); accountLoop(); quoteLoop(); chartLoop();}
+if(!livePage){render(); journalLoop(); accountLoop(); sellLimitsLoop(); quoteLoop(); chartLoop();}

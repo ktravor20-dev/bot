@@ -2,7 +2,7 @@
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -32,6 +32,8 @@ STATIC = Path(__file__).with_name("dashboard")
 INTERVALS = {"1m", "5m", "15m", "1h", "4h", "1d"}
 ZERO = Decimal(0)
 CLOSE_LOCK = threading.Lock()
+SELL_LIMIT_LOCK = threading.Lock()
+SELL_LIMIT_CACHE = {"at":0, "value":{}}
 PAGES = {"/market", "/positions", "/orders", "/closed", "/account", "/settings", "/events"}
 PUBLIC_ERRORS = (DemoError, OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error)
 
@@ -213,34 +215,59 @@ def account_fields(account, open_orders):
             "open_orders": [{k: o.get(k) for k in cols} for o in open_orders], "at": int(time.time()*1000)}
 
 
-def close_quantity(symbol, position_qty, available, exchange):
-    """Round an owned position down to both exchange lot filters."""
+def market_sell_rules(info):
+    """Compute the first valid market quantity across Binance's lot filters."""
     from fractions import Fraction
     from math import lcm
-    info = next((x for x in exchange["symbols"] if x["symbol"] == symbol), {})
-    if (info.get("status") != "TRADING" or "MARKET" not in info.get("orderTypes", ())
-            or not info.get("isSpotTradingAllowed", False)):
-        raise UserError("This market does not currently allow Spot market orders.")
-    filters = [f for f in info["filters"] if f["filterType"] in {"LOT_SIZE", "MARKET_LOT_SIZE"}]
+    filters=[f for f in info["filters"] if f["filterType"] in {"LOT_SIZE","MARKET_LOT_SIZE"}]
     if not filters:
         raise UserError("Binance did not return quantity filters.")
-    held = Decimal(position_qty)
-    if Decimal(available) < held:
-        raise UserError("Available coins are below this Tradebot position. No sell was sent.")
-    allowed = [Decimal(f["maxQty"]) for f in filters if Decimal(f["maxQty"]) > 0]
-    if allowed and held > min(allowed):
-        raise UserError("This position exceeds Binance's maximum market order size.")
-    steps = [Fraction(Decimal(f["stepSize"])) for f in filters if Decimal(f["stepSize"]) > 0]
+    steps=[Fraction(Decimal(f["stepSize"])) for f in filters if Decimal(f["stepSize"])>0]
     if not steps:
         raise UserError("Binance did not return a valid quantity step.")
-    # Decimal step sizes are rational; combine their integer units exactly.
-    denominator = lcm(*(s.denominator for s in steps))
-    units = lcm(*(int(s * denominator) for s in steps))
-    step = Decimal(units) / Decimal(denominator)
-    qty = (held / step).to_integral_value(rounding=ROUND_DOWN) * step
-    minimum = max(Decimal(f["minQty"]) for f in filters)
-    if qty <= 0 or qty < minimum:
-        raise UserError("The remaining position is below Binance's sellable quantity.")
+    denominator=lcm(*(step.denominator for step in steps))
+    units=lcm(*(int(step*denominator) for step in steps))
+    increment=Decimal(units)/Decimal(denominator)
+    minimum=max(Decimal(f["minQty"]) for f in filters)
+    minimum=max(increment,(minimum/increment).to_integral_value(rounding=ROUND_UP)*increment)
+    maxima=[Decimal(f["maxQty"]) for f in filters if Decimal(f["maxQty"])>0]
+    notional=max((Decimal(f["minNotional"]) for f in info["filters"] if
+        (f["filterType"]=="MIN_NOTIONAL" and f.get("applyToMarket") is True)
+        or (f["filterType"]=="NOTIONAL" and f.get("applyMinToMarket") is True)),default=ZERO)
+    return increment, minimum, min(maxima) if maxima else None, notional
+
+
+def sell_limits():
+    """Only public rules; cache across tabs for five minutes."""
+    with SELL_LIMIT_LOCK:
+        if SELL_LIMIT_CACHE["value"] and time.monotonic()-SELL_LIMIT_CACHE["at"]<300:
+            return SELL_LIMIT_CACHE["value"]
+        query=urlencode({"symbols":json.dumps(sorted(PAIRS),separators=(",",":"))})
+        result=demo_get("/api/v3/exchangeInfo",query)
+        limits={}
+        for info in result["symbols"]:
+            if info.get("symbol") in PAIRS:
+                _,minimum,_,notional=market_sell_rules(info)
+                limits[info["symbol"]]={"min_qty":text(minimum),"min_notional":text(notional)}
+        SELL_LIMIT_CACHE.update(at=time.monotonic(),value=limits)
+        return limits
+
+
+def close_quantity(symbol, position_qty, available, exchange):
+    """Round an owned position down to both exchange lot filters."""
+    info=next((x for x in exchange["symbols"] if x["symbol"]==symbol),{})
+    if (info.get("status")!="TRADING" or "MARKET" not in info.get("orderTypes", ())
+            or not info.get("isSpotTradingAllowed",False)):
+        raise UserError("This market does not currently allow Spot market orders.")
+    step,minimum,maximum,_=market_sell_rules(info)
+    held=Decimal(position_qty)
+    if Decimal(available)<held:
+        raise UserError("Available coins are below this Tradebot position. No sell was sent.")
+    if maximum is not None and held>maximum:
+        raise UserError("This position exceeds Binance's maximum market order size.")
+    qty=(held/step).to_integral_value(rounding=ROUND_DOWN)*step
+    if qty<minimum:
+        raise UserError(f"This leftover is {text(held)}. Binance needs at least {text(minimum)} {symbol[:-4]} for a sell.")
     return text(qty)
 
 
@@ -331,6 +358,8 @@ class Dashboard(BaseHTTPRequestHandler):
                 return self.out({"configured": True, **account_fields(live["account"], live["orders"])})
             if route.path == "/api/account":
                 return self.out(private_snapshot(demo_credentials()))
+            if route.path == "/api/sell-limits":
+                return self.out(sell_limits())
             if route.path == "/api/quotes":
                 prices = demo_get("/api/v3/ticker/price", urlencode(
                     {"symbols": json.dumps(sorted(PAIRS), separators=(",", ":"))}))
