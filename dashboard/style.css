@@ -116,3 +116,7 @@ dl{margin:0}dl div,.setting{display:flex;justify-content:space-between;align-ite
 #event-feed td{white-space:normal;min-width:7rem}#event-feed td:nth-child(3){font-weight:700}#event-feed td:last-child{min-width:13rem}
 
 .remainder-account{margin-top:1rem}.remainder-link{color:var(--accent)}#remainder-dialog{color:inherit}#remainder-dialog::backdrop{background:#030810bf}
+
+#leftover-panel{margin-top:1rem;padding:.9rem 1rem}#leftover-panel summary{cursor:pointer;font-weight:700}
+#leftover-panel>p{margin:.65rem 0}.leftover-row:last-child{border-bottom:0}
+@media(max-width:500px){.leftover-row{align-items:flex-start;flex-direction:column}}

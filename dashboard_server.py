@@ -126,6 +126,7 @@ def journal(db):
         old["basis_qty"] += tracked_amount if combined else consumed
         old["missing_basis"] |= bool(remaining and not combined)
         old["position_closed"] |= bool(tracked_amount and not lots[symbol])
+        old["remainder_after_sell"] = text(sum((lot[0] for lot in lots[symbol]), ZERO)) if tracked_amount else None
         old["time"] = max(ts, old["time"])
         old["pnl"] = (old["pnl"] + proceeds*tracked_share - cost
                       if old["pnl"] is not None and known_fee and (not remaining or combined) else None)

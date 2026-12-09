@@ -104,7 +104,8 @@ def timeline(db, orders, fills, exits):
                 title="Sell filled · position remains"
             label=reason+". Binance Demo confirmed the sell."
         feed.append(dict(at=int(ts),level="warning" if partial else "success",
-                         title=title,detail=label,symbol=symbol,order_id=ref))
+                         title=title,detail=label,symbol=symbol,order_id=ref,
+                         remainder=by_exit.get(ref,{}).get("remainder_after_sell")))
     feed=[e for e in feed if not (e.get("state")=="FILLED" and e.get("order_id") in executed)
           and not (e.get("state")=="PARTIALLY_FILLED" and e.get("order_id") in executed)]
     for event in feed:

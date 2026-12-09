@@ -39,6 +39,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(Decimal(j["closed"][0]["entry"]),Decimal("10000"))
         self.assertEqual(Decimal(j["closed"][0]["exit"]),Decimal("13000"))
         self.assertEqual(j["closed"][0]["reason"],"Recorded sell")
+        self.assertEqual(Decimal(j["closed"][0]["remainder_after_sell"]),Decimal("0.001"))
         self.assertIsNone(j["positions"][0]["target"])
         self.assertIsNone(j["positions"][0]["stop"])
 

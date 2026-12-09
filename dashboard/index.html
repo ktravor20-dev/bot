@@ -18,7 +18,10 @@
 <svg id="plot" class="candle-plot" viewBox="0 0 850 320" role="img" aria-label="Candlestick chart"></svg></section>
 
 </div>
-<section id="positions" data-page hidden><div id="position-market" class="trading-layout"></div><div class="section-title"><h2>Open positions</h2><span id="tracked-count">Tradebot positions only</span></div><div id="position-list" class="position-grid"></div><div id="protection-list" class="panel table-scroll" hidden></div></section>
+<section id="positions" data-page hidden><div id="position-market" class="trading-layout"></div><div class="section-title"><h2>Open positions</h2><span id="tracked-count">Tradebot positions only</span></div><div id="position-list" class="position-grid"></div>
+<details id="leftover-panel" class="panel" hidden><summary id="leftover-count">Small leftovers</summary>
+<p class="muted">These coins are still held in Binance Demo, but are too small to sell on their own. They aren’t counted as open trades.</p>
+<div id="leftover-list"></div></details><div id="protection-list" class="panel table-scroll" hidden></div></section>
 <section id="orders" data-page hidden><div class="section-title"><h2>Open exchange orders</h2><span>Includes orders placed outside Tradebot</span></div><div class="panel table-scroll" id="open-orders"></div>
 <div class="section-title"><h2>Order history</h2><span>Tradebot journal</span></div><div class="panel table-scroll" id="order-history"></div>
 </section><section id="closed" data-page hidden><p class="muted trade-table-note">Tradebot exits only · FIFO cost basis and known fees</p><div class="panel table-scroll" id="closed-trades"></div></section>

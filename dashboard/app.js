@@ -63,7 +63,7 @@ function protectionFeedback(state) {
 }
 function sellFeedback(state) {
   return ({
-    FILLED:["success","Binance Demo filled the sell. Check Positions for any small remaining amount."],
+    FILLED:["success","Binance Demo filled the sell. If only an unsellable balance remains, it appears under Small leftovers, not Open positions."],
     PARTIALLY_FILLED:["warning","Only part of the sell filled. The rest may still be open."],
     NEW:["info","Binance accepted the sell. It has not filled yet."],
     PENDING_NEW:["info","The sell is waiting to become active."],
@@ -173,19 +173,49 @@ function updateQuotes(quotes) {
   }
 }
 function marked(symbol) {return state.quoteTimes[symbol] && Date.now()-state.quoteTimes[symbol] < 20000 ? state.quotes[symbol] : undefined;}
+function unsellableAmount(symbol,qty) {
+  const n=number(qty),m=number(state.sellLimits[symbol]?.min_qty);
+  return n!==null && m!==null && n>0 && n<m;
+}
+function leftoverPosition(p) {
+  return unsellableAmount(p.symbol,p.quantity) && !p.closing &&
+    (!p.protection_state || ["REJECTED","NO_ENTRY","EXIT_FILLED","MANUALLY_CLOSED"].includes(p.protection_state));
+}
+function renderLeftovers(items) {
+  const panel=$("leftover-panel"),root=$("leftover-list");
+  panel.hidden=!items.length || currentPage!=="positions";
+  root.replaceChildren();
+  $("leftover-count").textContent="Small leftovers ("+items.length+")";
+  for(const p of items) {
+    const row=element("div",undefined,"setting leftover-row"), label=element("div");
+    label.append(element("strong",p.symbol+" · "+fmt(p.quantity,12)+" "+p.symbol.slice(0,-4)),
+      element("p","Binance minimum: "+fmt(state.sellLimits[p.symbol].min_qty,12)+" "+p.symbol.slice(0,-4),"muted"));
+    row.append(label);
+    if(p.symbol==="BTCUSDT"&&p.closable&&!p.protected_close){
+      const combine=element("button","Combine with available Demo BTC");
+      combine.disabled=state.busy||!state.journal.close_enabled;
+      combine.onclick=reviewRemainder;
+      row.append(combine);
+    } else row.append(element("span","Too small to sell","badge"));
+    root.append(row);
+  }
+}
 function positions() {
   const root=$("position-list");
   root.replaceChildren();
-  const list=state.journal?.positions||[];
+  const all=state.journal?.positions||[];
+  const list=all.filter(p=>!leftoverPosition(p));
+  renderLeftovers(all.filter(leftoverPosition));
   if(currentPage==="positions") {
-    status("tracked-count",state.journal?list.length+" tracked · Spot Demo":"Tradebot positions only");
+    status("tracked-count",state.journal?list.length+" open · Spot Demo":"Tradebot positions only");
     status("chart-count",state.journal?String(list.length):"—");
   }
-  if(!list.length) root.append(element("p",state.journal?"No Tradebot positions in the journal.":"Loading Tradebot positions…","panel empty muted"));
+  if(!list.length) root.append(element("p",state.journal?"No open Tradebot trades.":"Loading Tradebot positions…","panel empty muted"));
   let total=0, canMark=Boolean(state.journal);
-  for(const p of list) {
+  for(const p of all) {
     const price=marked(p.symbol), pnl=price!==undefined && p.cost!==null ? price*Number(p.quantity)-Number(p.cost) : null;
     if(pnl===null) canMark=false; else total+=pnl;
+    if(leftoverPosition(p)) continue;
     const card=element("article",undefined,"panel position "+sign(pnl));
     const top=element("header"), heading=element("div");
     heading.append(element("h3",p.symbol),element("span","SPOT · BUY"));
@@ -308,13 +338,15 @@ function render() {
   table("order-history",["Pair","Side","Status","Requested USDT","Recorded (UTC)"],(j?.orders||[]).map(o=>[o.symbol,o.side,o.status,fmt(o.requested),o.created]),j?"No Tradebot orders yet.":"Journal unavailable.");
   table("closed-trades",["Closed","Pair","Entry","Exit","Net P&L","Close reason"],(j?.closed||[]).map(o=>[
     new Date(o.time).toLocaleString(),o.symbol,fmt(o.entry,8),fmt(o.exit,8),
-    [money(o.pnl),sign(o.pnl)],Number(o.external_quantity)>0?o.reason+" · P&L on Tradebot BTC only":o.reason
+    [money(o.pnl),sign(o.pnl)],Number(o.external_quantity)>0?o.reason+" · P&L on Tradebot BTC only":
+      o.reason+(unsellableAmount(o.symbol,o.remainder_after_sell)?" · small leftover held":"")
   ]),"No Tradebot trades have closed yet. Binance Demo exits will appear here after Tradebot records their fills.");
   table("balances",["Asset","Available","Locked"],(a?.assets||[]).map(x=>[x.asset,fmt(x.free,12),fmt(x.locked,12)]),a?"No nonzero balances.":"Demo balances unavailable.");
   const eventLabels={success:"Success",warning:"Needs attention",error:"Not completed",info:"Update"};
   table("event-feed",["When","Pair","Event","Result"],(j?.events||[]).map(e=>[
     e.at ? (e.recorded?"Logged ":"")+new Date(e.at).toLocaleString() : "—",
-    e.symbol, e.title, (eventLabels[e.level]||"Update")+": "+e.detail
+    e.symbol, e.title==="Sell filled · position remains"&&unsellableAmount(e.symbol,e.remainder)?
+      "Trade ended · small leftover":e.title, (eventLabels[e.level]||"Update")+": "+e.detail
   ]),"No trading activity yet. Buys, sells, closes, and order problems will appear here.");
   const eventRows=$("event-feed").querySelectorAll("tbody tr");
   for(const [i,event] of (j?.events||[]).entries()) {
@@ -357,7 +389,7 @@ async function updateMarket() {
   render();
 }
 async function sellLimitsLoop() {
-  if(state.mode!=="demo" || currentPage!=="positions") return;
+  if(state.mode!=="demo" || !["positions","closed","events"].includes(currentPage)) return;
   let delay=300000;
   try {state.sellLimits=await api("/api/sell-limits"); render();}
   catch(_err) {delay=8000;}
