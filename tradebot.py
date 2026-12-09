@@ -58,13 +58,20 @@ def init_db(path):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     os.close(fd)
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=10)
     try:
         db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1):
+        if version not in (0, 1, 2):
             raise RuntimeError("Unsupported Tradebot schema version")
-        db.executescript("BEGIN;\n" + SCHEMA + "\nPRAGMA user_version=1;\nCOMMIT;")
+        for statement in SCHEMA.split(";"):
+            if statement.strip():
+                db.execute(statement)
+        if version < 2:
+            db.execute("ALTER TABLE orders ADD COLUMN requested_quote TEXT")
+            db.execute("PRAGMA user_version=2")
+        db.commit()
         return db
     except Exception:
         db.close()
@@ -110,7 +117,7 @@ def main(argv=None):
         if args.action in ("init", "status"):
             result = {table: db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
                       for table in ("events", "signals", "orders", "fills")}
-            print(json.dumps({"mode": "SPOT_DEMO", "submits_orders": False, **result}))
+            print(json.dumps({"mode": "SPOT_DEMO", "automatic_orders": False, **result}))
             return 0
         try:
             if args.action == "probe":

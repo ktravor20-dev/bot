@@ -1,7 +1,7 @@
 # Tradebot
 
 Separate Binance **Spot Demo** project. No live endpoint, no Futures, and no
-order submission in this build. The older Telegram bot is not part of this
+automatic trading. Manual Demo order submission requires explicit opt-in. The older Telegram bot is not part of this
 repository.
 
 ## Run on a Mac or Linux
@@ -16,7 +16,7 @@ python3 -m unittest discover -s research
 ```
 
 SQLite creates `data/tradebot.sqlite3` if it doesn't exist. The database keeps
-events and has tables ready for signals, orders and fills. Older test or lab
+events, signals, orders and fills. Older test or lab
 trades are not imported. The database, credentials, and local research datasets
 are not tracked by Git. Keep the database on persistent storage; use the
 SQLite backup API for backups while the bot is running.
@@ -28,6 +28,37 @@ On the intended deployment host, set `BINANCE_DEMO_API_KEY` and
 `BINANCE_DEMO_API_SECRET` in a private environment and run
 `python3 tradebot.py check-account`. This only verifies a signed account
 request; it never prints balances or logs credentials. Do not use a live key.
+
+## Manually submit to Spot Demo
+
+Use an HMAC API key created in **Binance Demo**, not the live API page.
+Supply it privately on the computer running the bot; never paste it into
+chat, source control, or command arguments. The two variables from the
+connection check are also used for orders; the key needs Demo Spot trading
+permission. After `check-account` works, validate without placing anything:
+
+```sh
+python3 demo_orders.py validate-order --symbol BTCUSDT --side BUY --usdt 15 --ref validation-1
+```
+
+To intentionally submit one virtual-fund order, use the following only after
+checking the pair, side, and amount. The amount is in USDT for both sides;
+a SELL uses coins in the Demo account. Binance decides precision, minimum
+amount, available balance, and fills. The integration caps the requested
+amount at 25 USDT per order and only supports the specified Spot pairs.
+
+```sh
+TRADEBOT_DEMO_ORDERS=1 python3 demo_orders.py place-order --submit-demo --symbol BTCUSDT --side BUY --usdt 15 --ref demo-1
+python3 demo_orders.py order-status --symbol BTCUSDT --ref demo-1
+```
+
+Each intentional order needs a new reference. If a submission times out or
+its result is unclear, use **the same reference** with `order-status`.
+Do not delete the database, change references, or resend to recover an
+uncertain order. An unresolved order blocks further submissions for that
+pair. This build has no scheduler, position management, stop-losses, or
+automatic strategy wiring. Keep it on Demo; a Demo fill is not evidence
+of live performance.
 
 - [Official Binance Demo API documentation](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md)
 - `research/` holds historical experiments and tests, separate from deployment.
