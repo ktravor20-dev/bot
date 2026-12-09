@@ -120,3 +120,5 @@ dl{margin:0}dl div,.setting{display:flex;justify-content:space-between;align-ite
 #leftover-panel{margin-top:1rem;padding:.9rem 1rem}#leftover-panel summary{cursor:pointer;font-weight:700}
 #leftover-panel>p{margin:.65rem 0}.leftover-row:last-child{border-bottom:0}
 @media(max-width:500px){.leftover-row{align-items:flex-start;flex-direction:column}}
+
+.watch-panel{margin-top:1rem}.watch-panel .section-title{margin-top:0}

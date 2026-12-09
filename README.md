@@ -113,12 +113,15 @@ For local execution controls, start the dashboard with:
 TRADEBOT_DEMO_ORDERS=1 .venv/bin/python dashboard_server.py --allow-demo-close --allow-demo-auto
 ```
 
-Automatic execution starts **Off** every time the process restarts. It cannot
+Automatic execution starts **Off** by default on restart; an explicit
+`--remember-demo-auto` service boot restores the latest user toggle. It cannot
 turn on until a real virtual-fund Demo order has been reconciled with both exits
 active. The Settings switch then requires an explicit confirmation. The only
-strategy offered is an experimental 20-day closing-price breakout on ETHUSDT,
-limited to 15 virtual USDT per protected entry, one attempt per closed UTC
-candle, and no stacked positions. This is not a validated strategy.
+strategy offered is an experimental 20-bar breakout above a rising
+50-bar average, on completed hourly candles across BTCUSDT, ETHUSDT,
+SOLUSDT, ADAUSDT, XRPUSDT, and BNBUSDT. It can attempt one entry per pair
+per fresh hourly close, with no stacking and at most three Tradebot
+positions or pending pairs. This hourly trial is not a validated strategy.
 Every protected buy, manual or automatic, is also limited to 2% of the
 available (not locked) Demo USDT balance and never exceeds its requested
 budget or 25 USDT. The automatic trial has a separate 15 USDT ceiling.
@@ -177,3 +180,23 @@ lost 2.52 under cost stress. Sitting out beat both in that window. Results
 are historical and some dates overlap earlier research. The candidate filter
 was not enabled, the existing experimental strategy was not promoted, and the
 comparison does not alter any open trade.
+
+
+## Six-pair scanner and Linux service
+
+The public Binance Spot Demo WebSocket streams bid and ask updates for six
+pairs continuously, whether execution is enabled or not. The scanner checks
+only completed hourly candles for entries. Quotes must be fresh and spreads
+within the trial limit at placement; no price tick alone places a trade.
+Sells are exchange-side take-profit/stop-loss orders or confirmed user
+closes. Spot does not open shorts or sell unrelated holdings.
+
+`deploy/tradebot-demo.service` is a Linux systemd template. Install with a
+dedicated `tradebot` user and checkout at `/srv/tradebot`, install
+`requirements.txt` in that checkout's virtual environment, create its
+writable `data/` directory and a private Demo-only `.env` (mode 600).
+The local HTTP control plane listens only on 127.0.0.1, so access it through
+an authenticated SSH tunnel. Do not expose it directly to the internet.
+Transfer the SQLite journal safely, not a database file from a running
+process; run only one executor per Demo account and disable the Mac copy
+before switching hosts. No VPS deployment is performed by these files.

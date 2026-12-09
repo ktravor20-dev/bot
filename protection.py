@@ -18,6 +18,7 @@ from trade_activity import add as log_activity, order_change
 DEFAULT_STOP = "1.5"
 DEFAULT_TARGET = "3.0"
 MAX_PLANNED_LOSS_USDT = Decimal("1")
+AUTO_MAX_OPEN = 3
 ROUND_TRIP_RISK_BUFFER = Decimal("0.004")
 MAX_FREE_USDT_FRACTION = Decimal("0.02")
 USDT_CENT = Decimal("0.01")
@@ -183,7 +184,29 @@ def prepare(symbol, usdt, ref, stop, target, credentials, public=None, send=None
     return prices_and_qty(symbol,capped,ref,stop,target,info,fresh_ask*Decimal("1.0025"),fresh_last,fees)
 
 
-def reserve_list(db, params, ref, budget):
+def tracked_positions(db, dust_rules=None):
+    """Only ignore leftovers from an exchange-confirmed protected exit."""
+    from dashboard_server import journal
+    out=[]
+    for p in journal(db)["positions"]:
+        limit=(dust_rules or {}).get(p["symbol"],{}).get("min_qty")
+        settled=p["protection_state"] in {"EXIT_FILLED","MANUALLY_CLOSED"}
+        if not (settled and limit is not None and decimal(p["quantity"])<decimal(limit)):
+            out.append(p)
+    return out
+
+
+def coverage_symbols(db, dust_rules=None):
+    """Count tracked inventory and unresolved or active linked orders conservatively."""
+    active={p["symbol"] for p in tracked_positions(db,dust_rules)}
+    active.update(sym for sym,state in db.execute("SELECT symbol,state FROM protection_lists")
+                  if state in PORTFOLIO_STATES)
+    active.update(sym for sym,state in db.execute("SELECT symbol,status FROM orders")
+                  if state in NONTERMINAL)
+    return active
+
+
+def reserve_list(db, params, ref, budget, dust_rules=None):
     listing, buy, tp, sl = ids(ref)
     symbol = params["symbol"]
     import time
@@ -191,6 +214,10 @@ def reserve_list(db, params, ref, budget):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM protection_lists WHERE ref=?", (ref,)).fetchone():
             raise ProtectionError("Reference already used. Sync that list instead of resubmitting.")
+        if ref.startswith("demo-auto-"):
+            portfolio=coverage_symbols(db,dust_rules)
+            if symbol in portfolio or len(portfolio)>=AUTO_MAX_OPEN or decimal(budget)>15:
+                raise ProtectionError("The automatic Demo portfolio or order cap is already reached.")
         if any(status in PORTFOLIO_STATES for (status,) in db.execute(
                 "SELECT state FROM protection_lists WHERE symbol=?", (symbol,))):
             raise ProtectionError("Resolve the earlier protection list for this pair first.")
@@ -198,8 +225,8 @@ def reserve_list(db, params, ref, budget):
         if any(status in NONTERMINAL for (status,) in order_states):
             raise ProtectionError("This pair has an unresolved journal order.")
         # Do not blend an old unprotected long with a new protected entry.
-        from dashboard_server import journal
-        if any(p["symbol"] == symbol for p in journal(db)["positions"]):
+        if any(p["symbol"] == symbol for p in tracked_positions(
+                db,dust_rules if ref.startswith("demo-auto-") else None)):
             raise ProtectionError("There is already a Tradebot position for this pair.")
         sig = db.execute("INSERT INTO signals(strategy,symbol,candle_close_ms,decision) VALUES (?,?,?,?)",
                          ("bracket:" + ref, symbol, time.time_ns()//1000000,"BUY")).lastrowid
@@ -240,7 +267,7 @@ def save_link(db, ref, response):
                          symbol=symbol,order_id=buy,state="SUBMISSION_UNKNOWN")
 
 
-def submit_list(db, params, ref, budget, credentials, send=None):
+def submit_list(db, params, ref, budget, credentials, send=None, dust_rules=None, pre_submit=None):
     send = request_demo if send is None else send
     if (params.get("workingSide"),params.get("workingType"),params.get("workingTimeInForce"),
         params.get("pendingSide"),params.get("pendingAboveType"),params.get("pendingBelowType")) != (
@@ -264,7 +291,15 @@ def submit_list(db, params, ref, budget, credentials, send=None):
     # Recheck against the current exchange balance, not the earlier preview or dashboard snapshot.
     if max_entry_value > fresh_entry_budget(budget, credentials, send):
         raise ProtectionError("Available USDT changed; entry exceeds the 2% cap. Preview it again.")
-    reserve_list(db,params,ref,budget)
+    if pre_submit is not None and not pre_submit():
+        raise ProtectionError("The signal or Demo quote expired before submission.")
+    reserve_list(db,params,ref,budget,dust_rules)
+    if pre_submit is not None and not pre_submit():
+        with db:
+            db.execute("UPDATE protection_lists SET state='REJECTED' WHERE ref=? AND exchange_id IS NULL",(ref,))
+            db.executemany("UPDATE orders SET status='REJECTED' WHERE client_order_id=?",
+                           [(id_,) for id_ in ids(ref)[1:]])
+        raise ProtectionError("The signal or quote expired. Binance was not sent an order.")
     try:
         response = send("POST","/api/v3/orderList/otoco",params,credentials)
     except DemoError as err:

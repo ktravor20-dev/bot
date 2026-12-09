@@ -1,0 +1,23 @@
+[Unit]
+Description=Tradebot Spot Demo scanner and dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tradebot
+Group=tradebot
+WorkingDirectory=/srv/tradebot
+Environment=TRADEBOT_DEMO_ORDERS=1
+ExecStart=/srv/tradebot/.venv/bin/python dashboard_server.py --allow-demo-close --allow-demo-auto --remember-demo-auto
+Restart=on-failure
+RestartSec=8
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/tradebot/data
+
+[Install]
+WantedBy=multi-user.target

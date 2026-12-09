@@ -357,6 +357,9 @@ class Dashboard(BaseHTTPRequestHandler):
                     engine = getattr(self.server,"auto_engine",DemoAuto(False))
                     return self.out({**journal(db), **engine.state(db),
                                      "csrf": self.server.csrf, "close_enabled": self.server.manual_close})
+            if route.path == "/api/watch":
+                engine=getattr(self.server,"auto_engine",None)
+                return self.out(engine.watch.snapshot() if engine else {"connected":False,"pairs":[]})
             if route.path == "/api/live-account":
                 live = live_preview.snapshot()
                 if not live["configured"]:
@@ -480,6 +483,8 @@ def main():
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--allow-demo-close", action="store_true")
     parser.add_argument("--allow-demo-auto", action="store_true")
+    parser.add_argument("--remember-demo-auto", action="store_true",
+                        help="Restore explicitly enabled Demo mode from this device's journal.")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Port must be 1–65535.")
@@ -489,6 +494,11 @@ def main():
         demo_execution = os.environ.get("TRADEBOT_DEMO_ORDERS") == "1"
         server.manual_close = args.allow_demo_close and demo_execution
         server.auto_engine = DemoAuto(args.allow_demo_auto and demo_execution)
+        if args.remember_demo_auto and server.auto_engine.available:
+            with closing(init_db(DEFAULT_DB)) as db:
+                last=db.execute("""SELECT outcome FROM events WHERE action='demo_auto'
+                                    ORDER BY id DESC LIMIT 1""").fetchone()
+                server.auto_engine.enabled=(last==("enabled",))
         threading.Thread(target=server.auto_engine.loop,daemon=True).start()
         monitor=TradeMonitor()
         threading.Thread(target=monitor.loop,daemon=True).start()

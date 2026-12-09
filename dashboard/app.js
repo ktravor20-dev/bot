@@ -445,7 +445,7 @@ if(livePage) {
 $("auto").onclick=async()=>{
   const enable=state.journal?.auto!==true;
   const acknowledged=enable&&window.confirm(
-    "Start the experimental ETH Spot Demo strategy? Only virtual funds will be used. It can place one protected 15 USDT entry per daily breakout while this dashboard process runs."
+    "Start the experimental six-pair Spot Demo strategy? Only virtual funds will be used. New buys require a confirmed hourly setup and both exits. Up to 15 USDT per entry and 3 concurrent positions."
   );
   if(enable&&!acknowledged) return;
   $("auto").disabled=true;
@@ -525,4 +525,16 @@ $("remainder-dialog").addEventListener("close",async()=>{
   }
 });
 $("confirm-close").addEventListener("cancel",()=>{$("confirm-close").returnValue="cancel";});
-if(!livePage){render(); journalLoop(); accountLoop(); sellLimitsLoop(); quoteLoop(); chartLoop();}
+async function watchLoop() {
+  if(livePage||currentPage!=="market")return;
+  try{
+    const feed=await api("/api/watch");
+    const live=feed.pairs.filter(p=>p.fresh).length;
+    $("watch-status").textContent=feed.connected?live+"/"+feed.pairs.length+" fresh Demo feeds":"Binance Demo feed reconnecting";
+    table("watch-rows",["Pair","Bid","Ask","Latest completed hourly candle","Signal"],
+      feed.pairs.map(p=>[p.symbol,fmt(p.bid,8),fmt(p.ask,8),
+        p.candle_close_ms?new Date(p.candle_close_ms+1).toLocaleString():"—",p.signal]),"Waiting for market data…");
+  }catch(_err){$("watch-status").textContent="Market watch temporarily unavailable";}
+  setTimeout(watchLoop,1000);
+}
+if(!livePage){render(); journalLoop(); accountLoop(); sellLimitsLoop(); quoteLoop(); chartLoop(); watchLoop();}
