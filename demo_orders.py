@@ -18,6 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from demo_config import CredentialError, demo_credentials
 from demo_tls import demo_https_handler
 from tradebot import DEFAULT_DB, NoRedirect, demo_get, init_db
+from trade_activity import order_change
 
 DEMO_BASE = "https://demo-api.binance.com"
 PAIRS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "ADAUSDT", "XRPUSDT", "BNBUSDT"}
@@ -141,9 +142,11 @@ def save_order(db, cid, reply, trades=None):
         raise ValueError("Unexpected Demo fills")
     with db:
         # Never regress a terminal status if a concurrent lookup saw a stale state.
-        db.execute("""UPDATE orders SET exchange_order_id=?,status=? WHERE client_order_id=?
-                      AND status IN ('SUBMISSION_UNKNOWN','NEW','PENDING_NEW','PENDING_CANCEL','PARTIALLY_FILLED')""",
-                   (oid, status, cid))
+        updated=db.execute("""UPDATE orders SET exchange_order_id=?,status=? WHERE client_order_id=?
+                      AND status IN ('SUBMISSION_UNKNOWN','NEW','PENDING_NEW','PENDING_CANCEL','PARTIALLY_FILLED')
+                      AND (status<>? OR exchange_order_id IS NULL)""", (oid, status, cid, status))
+        if updated.rowcount:
+            order_change(db,cid,symbol,side,status)
         for fill in raw_fills:
             if trades is not None and (fill["symbol"] != symbol or valid_id(fill["orderId"]) != oid):
                 raise ValueError("Demo fill identity mismatch")
@@ -178,6 +181,14 @@ def submit(db, params, reference, credentials, send=None):
             with db:
                 db.execute("""UPDATE orders SET status='REJECTED'
                               WHERE client_order_id=? AND status='SUBMISSION_UNKNOWN'""", (cid,))
+                order_change(db,cid,params["symbol"],params["side"],"REJECTED",exc.code)
+        else:
+            with db:
+                order_change(db,cid,params["symbol"],params["side"],"SUBMISSION_UNKNOWN",exc.code)
+        raise
+    except (OSError, ValueError, KeyError, TypeError):
+        with db:
+            order_change(db,cid,params["symbol"],params["side"],"SUBMISSION_UNKNOWN")
         raise
 
 

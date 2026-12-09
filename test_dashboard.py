@@ -127,3 +127,60 @@ class DashboardTests(unittest.TestCase):
         with patch.object(d,"request_demo",side_effect=lambda method,route,params,creds:
                           account if route.endswith("/account") else []):
             self.assertEqual(d.private_snapshot(("dummy","dummy"))["entry_cap"],"2.46")
+
+    def test_timeline_only_trading_events_and_exchange_fill_times(self):
+        self.fill("open","BUY","0.002","10000",tick=1700000000000)
+        self.fill("close","SELL","0.002","11000",tick=1700000001000,strategy="manual-demo:dash-close-test")
+        with self.db:
+            self.db.executemany("INSERT INTO events(action,outcome) VALUES (?,?)",[
+                ("probe","ok"),("check-account","ok"),("price","up"),("demo_auto","enabled")])
+        when={event["title"]:event for event in d.journal(self.db)["events"]}
+        self.assertEqual(set(when),{"Buy filled","Position closed","Automatic trading turned on"})
+        self.assertEqual(when["Buy filled"]["at"],1700000000000)
+        self.assertEqual(when["Position closed"]["at"],1700000001000)
+        self.assertIn("Manual close",when["Position closed"]["detail"])
+
+    def test_timeline_does_not_say_expired_order_filled_or_duplicate_updates(self):
+        from demo_orders import reserve, save_order, market_order
+        params=market_order("BTCUSDT","SELL","15","no-fill")
+        cid=params["newClientOrderId"]
+        reserve(self.db,params,"no-fill")
+        reply={"symbol":"BTCUSDT","clientOrderId":cid,"orderId":222,"side":"SELL","status":"NEW"}
+        save_order(self.db,cid,reply)
+        save_order(self.db,cid,reply)
+        reply["status"]="EXPIRED"
+        save_order(self.db,cid,reply)
+        feed=d.journal(self.db)["events"]
+        self.assertEqual({e["title"] for e in feed},{"Order accepted","Order expired"})
+        self.assertEqual(len(feed),2)
+        self.assertIn("No fill is recorded",next(e for e in feed if e["title"]=="Order expired")["detail"])
+
+    def test_db_keeps_binance_rejection_and_shows_plain_reason(self):
+        from demo_orders import submit, market_order, DemoError
+        params=market_order("BTCUSDT","SELL","15","refused")
+        with self.assertRaises(DemoError):
+            submit(self.db,params,"refused",("dummy","dummy"),
+                   send=lambda *args: (_ for _ in ()).throw(DemoError(400,-1013)))
+        event=d.journal(self.db)["events"][0]
+        self.assertEqual(event["level"],"error")
+        self.assertEqual(event["title"],"Binance refused the order")
+        self.assertIn("price or quantity",event["detail"])
+
+    def test_background_monitor_recovers_a_known_fill_without_writing_to_binance(self):
+        from demo_orders import reserve,market_order
+        from trade_monitor import check,pending_checks
+        params=market_order("BTCUSDT","SELL","15","monitor")
+        cid=params["newClientOrderId"]
+        reserve(self.db,params,"monitor")
+        self.assertEqual(pending_checks(self.db),[("order","BTCUSDT",cid)])
+        def fake(method,route,query,creds):
+            self.assertEqual(method,"GET")
+            if route.endswith("/myTrades"):
+                return [dict(symbol="BTCUSDT",orderId=33,id=90,time=1700000000001,
+                             price="10000",qty="0.001",commission="0",commissionAsset="USDT")]
+            self.assertTrue(route.endswith("/order"))
+            return dict(symbol="BTCUSDT",clientOrderId=cid,orderId=33,side="SELL",
+                        status="FILLED",executedQty="0.001")
+        self.assertEqual(check(self.db,pending_checks(self.db)[0],("dummy","dummy"),send=fake),"FILLED")
+        self.assertEqual(pending_checks(self.db),[])
+        self.assertTrue(any(e["title"].startswith("Sell filled") for e in d.journal(self.db)["events"]))

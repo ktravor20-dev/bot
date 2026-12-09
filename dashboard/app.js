@@ -23,7 +23,7 @@ if(currentPage==="positions") {
   container.append(chart,overview);
 }
 const state = {mode:livePage?"live":"demo", journal:null, account:null, quotes:{}, quoteTimes:{}, changes:{}, market:null, chartAt:0,
-               busy:false, closeSymbol:null, closeIds:{}, feed:[], notice:null};
+               busy:false, closeSymbol:null, closeIds:{}, notice:null};
 const number = value => value === null || value === undefined || value === "" ? null : Number(value);
 const fmt = (value, places=2) => {
   const n=number(value);
@@ -38,9 +38,39 @@ function element(tag, val, cls) {
 }
 function money(value) {return number(value)===null ? "—" : fmt(value)+" USDT";}
 function status(id, val, cls="") { $(id).textContent=val; $(id).className=cls; }
-function note(message) {
-  const box=$("toast"); box.textContent=message; box.hidden=false;
-  clearTimeout(state.notice); state.notice=setTimeout(()=>{box.hidden=true;},8000);
+const FEEDBACK = {success:["✓","Success"],warning:["!","Needs attention"],error:["×","Not completed"],
+                  info:["•","Update"],pending:["…","Working on it"]};
+function note(message, severity="info") {
+  const box=$("toast"), [icon,label]=FEEDBACK[severity]||FEEDBACK.info;
+  box.className="panel feedback feedback-"+severity;
+  box.querySelector(".feedback-title").textContent=icon+" "+label;
+  box.querySelector(".feedback-message").textContent=message;
+  box.hidden=false;
+  clearTimeout(state.notice);
+  if(severity!=="pending") state.notice=setTimeout(()=>{box.hidden=true;},14000);
+}
+$("dismiss-feedback").onclick=()=>{$("toast").hidden=true; clearTimeout(state.notice);};
+function protectionFeedback(state) {
+  return ({
+    ACTIVE:["success","Binance confirmed that both the take-profit and stop-loss are active."],
+    EXIT_FILLED:["success","Binance confirmed that the protected sell filled."],
+    NO_ENTRY:["info","The buy did not fill. No position was opened."],
+    ENTRY_PENDING:["info","The buy has not filled yet, so the exits are not active."],
+    REJECTED:["error","Binance refused this linked order. No position was opened."],
+    NEEDS_ATTENTION:["warning","Could not confirm both exits. Check this order in Binance Demo."]
+  })[state]||["warning","Binance has not confirmed all order details yet."];
+}
+function sellFeedback(state) {
+  return ({
+    FILLED:["success","Binance Demo filled the sell. Check Positions for any small remaining amount."],
+    PARTIALLY_FILLED:["warning","Only part of the sell filled. The rest may still be open."],
+    NEW:["info","Binance accepted the sell. It has not filled yet."],
+    PENDING_NEW:["info","The sell is waiting to become active."],
+    EXPIRED:["warning","The sell expired. Check Positions for what remains."],
+    EXPIRED_IN_MATCH:["warning","The sell expired. Check Positions for what remains."],
+    CANCELED:["warning","The sell was canceled. Check Positions for what remains."],
+    REJECTED:["error","Binance refused the sell. No sell went through."]
+  })[state]||["warning","The sell result is not confirmed. Check Events before trying again."];
 }
 async function api(path, data) {
   const controller=new AbortController();
@@ -52,8 +82,19 @@ async function api(path, data) {
       body:JSON.stringify(data)
     });
     const result=await response.json();
-    if(!response.ok) throw Error(result.error||"Could not update dashboard");
+    if(!response.ok) {
+      const err=Error(result.error||"Tradebot could not complete the request.");
+      err.uncertain=result.uncertain===true;
+      throw err;
+    }
     return result;
+  } catch(err) {
+    if(err.name==="AbortError" || err instanceof TypeError || err instanceof SyntaxError) {
+      const failure=Error("Could not get a reply. Check the connection and Events.");
+      failure.uncertain=data!==undefined;
+      throw failure;
+    }
+    throw err;
   } finally {clearTimeout(timer);}
 }
 function table(id, headers, rows, empty) {
@@ -124,10 +165,6 @@ function updateQuotes(quotes) {
     if(!Number.isFinite(n)||n<=0) continue;
     if(old===undefined || n!==old) {
       state.changes[symbol]=old===undefined?"":sign(n-old);
-      if(symbol===$("pair").value) {
-        state.feed.unshift([new Date().toLocaleTimeString(),symbol,fmt(n,8)+" USDT",state.changes[symbol]]);
-        state.feed=state.feed.slice(0,12);
-      }
     }
     state.quotes[symbol]=n;
     state.quoteTimes[symbol]=Date.now();
@@ -215,10 +252,12 @@ function protectionControls() {
     const button=element("button","Check protection");
     button.onclick=async()=>{
       button.disabled=true;
+      note("Checking "+entry.symbol+" take-profit and stop-loss…","pending");
       try {
         const r=await api("/api/protection-sync",{ref:entry.ref});
-        note(entry.symbol+" protection: "+r.state.replaceAll("_"," "));
-      } catch(err) {note(err.message);}
+        const [severity,message]=protectionFeedback(r.state);
+        note(message,severity);
+      } catch(err) {note(err.message,err.uncertain?"warning":"error");}
       finally {
         try{state.journal=await api("/api/journal");}catch(_err){}
         render();
@@ -242,6 +281,10 @@ function render() {
   $("auto").classList.toggle("enabled",j?.auto===true);
   $("auto").disabled=!j || (!j.auto && !j.auto_ready);
   $("auto").title=j?.auto_reason||"";
+  $("auto-gate").hidden=!j || j.auto || j.auto_ready;
+  if(j && !j.auto && !j.auto_ready) {
+    status("auto-gate","When both exits are verified on a Demo test buy, come back here to turn the trial on.","warning");
+  }
   status("close-note",j?.close_enabled?"Manual Demo closes enabled for this run. Each sell asks for confirmation.":"Manual Demo closes are disabled for this run.","muted");
   positions(); protectionControls();
   table("open-orders",["Pair","Side","Type","Status","Price","Filled / amount"],(a?.open_orders||[]).map(o=>[o.symbol,o.side,o.type,o.status,fmt(o.price,8),fmt(o.executedQty,12)+" / "+fmt(o.origQty,12)]),a?"No open orders on Binance Spot Demo.":"Account order data unavailable.");
@@ -251,10 +294,15 @@ function render() {
     [money(o.pnl),sign(o.pnl)],o.reason
   ]),"No Tradebot trades have closed yet. Binance Demo exits will appear here after Tradebot records their fills.");
   table("balances",["Asset","Available","Locked"],(a?.assets||[]).map(x=>[x.asset,fmt(x.free,12),fmt(x.locked,12)]),a?"No nonzero balances.":"Demo balances unavailable.");
-  table("event-feed",["Time","Event","Result"],[...state.feed.map(([t,s,v,c])=>[t,s+" price",[v,c]]),
-    ...(j?.orders||[]).slice(0,8).map(o=>[o.created,o.symbol+" "+o.side,o.status]),
-    ...(j?.protections||[]).map(x=>["—",x.symbol+" protection",x.state+" · "+x.ref]),
-    ...(j?.events||[])], "Waiting for updates.");
+  const eventLabels={success:"Success",warning:"Needs attention",error:"Not completed",info:"Update"};
+  table("event-feed",["When","Pair","Event","Result"],(j?.events||[]).map(e=>[
+    e.at ? (e.recorded?"Logged ":"")+new Date(e.at).toLocaleString() : "—",
+    e.symbol, e.title, (eventLabels[e.level]||"Update")+": "+e.detail
+  ]),"No trading activity yet. Buys, sells, closes, and order problems will appear here.");
+  const eventRows=$("event-feed").querySelectorAll("tbody tr");
+  for(const [i,event] of (j?.events||[]).entries()) {
+    if(eventRows[i]) eventRows[i].classList.add("event-"+event.level);
+  }
 }
 async function accountLoop() {
   if(state.mode==="demo") {
@@ -282,7 +330,7 @@ async function updateMarket() {
   render();
 }
 async function quoteLoop() {
-  if(state.mode==="demo" && ["market","positions","account","events"].includes(currentPage)) {
+  if(state.mode==="demo" && ["market","positions","account"].includes(currentPage)) {
     try {const q=await api("/api/quotes"); updateQuotes(q); } catch(_err) {}
     render();
   }
@@ -335,24 +383,34 @@ $("auto").onclick=async()=>{
   );
   if(enable&&!acknowledged) return;
   $("auto").disabled=true;
+  note(enable?"Turning automatic Demo trading on…":"Turning automatic Demo trading off…","pending");
   try {
     const reply=await api("/api/auto",{enabled:enable,acknowledged});
     Object.assign(state.journal,reply);
-    note(reply.auto?"Automatic Demo entries are on.":"Automatic Demo entries are off. Existing exits stay in place.");
-  } catch(err){note(err.message);}
+    note(reply.auto?"Automatic Demo entries are on.":"Automatic Demo entries are off. Existing exits stay in place.","success");
+  } catch(err){note(err.message,err.uncertain?"warning":"error");}
   finally{render();}
 };
 $("confirm-close").addEventListener("close",async()=>{
   const dialog=$("confirm-close");
-  if(dialog.returnValue!=="submit"||state.busy||!state.closeSymbol||state.mode!=="demo") return;
+  if(dialog.returnValue!=="submit"){
+    if(state.closeSymbol) note("Position left open. No sell was sent.","info");
+    state.closeSymbol=null;
+    return;
+  }
+  if(state.busy||!state.closeSymbol||state.mode!=="demo") return;
   const symbol=state.closeSymbol;
   state.busy=true; render();
+  note("Checking the position and sending the Demo close…","pending");
   const id=state.closeIds[symbol] ||= Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("");
   try {
     const reply=await api("/api/close",{symbol,request_id:id});
-    note("Demo close: "+reply.status+" · "+reply.reference);
+    const [severity,message]=sellFeedback(reply.status);
+    note(message,severity);
     if(reply.status==="FILLED"||reply.status==="REJECTED"||reply.status==="EXPIRED") delete state.closeIds[symbol];
-  } catch(err){note(err.message+" Reference: dash-close-"+id);}
+  } catch(err){
+    note(err.message+(err.uncertain?" Reference: dash-close-"+id:""),err.uncertain?"warning":"error");
+  }
   finally {
     try{state.journal=await api("/api/journal");}catch(_err){}
     state.busy=false;render();

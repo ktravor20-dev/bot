@@ -129,3 +129,14 @@ read-only Live balance and open-order view, a user may privately create
 `BINANCE_LIVE_API_SECRET` from a read-only Live Spot API key. Never give
 that key trading or withdrawal permissions. Live positions, P&L, and
 order execution are not wired. Mac review only; no VPS setup.
+
+
+The Events page shows trade activity only: exchange-confirmed fills, manual
+closes, order acceptance/rejection/expiry, protection changes, and automatic
+execution changes. It takes trade timestamps from the exchange fills and
+labels older order timestamps as journal times when an exchange update time
+was not saved. Quotes stay on Market and Positions. The dashboard confirms
+whether an action succeeded, failed, is waiting, or remains unconfirmed.
+
+While the local dashboard runs, it checks outstanding orders read-only even
+when automatic entries are off. Binance-side exits do not depend on this view.

@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from demo_config import demo_credentials
 from demo_orders import DemoError, MAX_USDT, NONTERMINAL, PAIRS, reconcile, request_demo, valid_id
 from tradebot import DEFAULT_DB, demo_get, init_db
+from trade_activity import add as log_activity, order_change
 
 DEFAULT_STOP = "1.5"
 DEFAULT_TARGET = "3.0"
@@ -218,8 +219,11 @@ def save_link(db, ref, response):
             if not old or old[0] not in (None,id_):
                 raise ProtectionError("Linked order ID does not match the journal.")
             db.execute("UPDATE orders SET exchange_order_id=? WHERE client_order_id=?", (id_,cid))
-        db.execute("""UPDATE protection_lists SET exchange_id=?,state=CASE WHEN state='UNKNOWN'
-                   THEN 'ACCEPTED' ELSE state END WHERE ref=?""",(oid,ref))
+        db.execute("UPDATE protection_lists SET exchange_id=? WHERE ref=?",(oid,ref))
+        accepted=db.execute("UPDATE protection_lists SET state='ACCEPTED' WHERE ref=? AND state='UNKNOWN'",(ref,))
+        if accepted.rowcount:
+            log_activity(db,"info","Linked buy accepted","Waiting for Binance to confirm the buy and both exits.",
+                         symbol=symbol,order_id=buy,state="SUBMISSION_UNKNOWN")
 
 
 def submit_list(db, params, ref, budget, credentials, send=None):
@@ -253,6 +257,14 @@ def submit_list(db, params, ref, budget, credentials, send=None):
                 db.execute("UPDATE protection_lists SET state='REJECTED' WHERE ref=? AND exchange_id IS NULL",(ref,))
                 db.executemany("UPDATE orders SET status='REJECTED' WHERE client_order_id=?",
                                [(id_,) for id_ in ids(ref)[1:]])
+                order_change(db,ids(ref)[1],params["symbol"],"BUY","REJECTED",err.code)
+        else:
+            with db:
+                order_change(db,ids(ref)[1],params["symbol"],"BUY","SUBMISSION_UNKNOWN",err.code)
+        raise
+    except (OSError, ValueError, KeyError, TypeError):
+        with db:
+            order_change(db,ids(ref)[1],params["symbol"],"BUY","SUBMISSION_UNKNOWN")
         raise
     save_link(db,ref,response)
     return "ACCEPTED_UNVERIFIED"
@@ -278,7 +290,14 @@ def classify(db,row):
         elif target=="NEW" and stop=="NEW":
             state = "ACTIVE"
     with db:
-        db.execute("UPDATE protection_lists SET state=?,checked_at=CURRENT_TIMESTAMP WHERE ref=?",(state,ref))
+        changed=db.execute("UPDATE protection_lists SET state=? WHERE ref=? AND state<>?",(state,ref,state))
+        db.execute("UPDATE protection_lists SET checked_at=CURRENT_TIMESTAMP WHERE ref=?",(ref,))
+        if changed.rowcount and state=="ACTIVE":
+            log_activity(db,"success","Both exits are active","Binance confirmed the take-profit and stop-loss.",
+                         symbol=symbol)
+        elif changed.rowcount and state=="NEEDS_ATTENTION":
+            log_activity(db,"warning","Protective exits need checking","Tradebot could not confirm both exits are working.",
+                         symbol=symbol)
         if state=="ACTIVE" and not db.execute(
                 "SELECT 1 FROM events WHERE action='protection_verified' AND outcome=?", (ref,)).fetchone():
             db.execute("INSERT INTO events(action,outcome) VALUES ('protection_verified',?)",(ref,))
@@ -300,7 +319,11 @@ def sync(db,ref,credentials,send=None):
             reconcile(db,row[1],cid,credentials,send=send)
     except (DemoError,ValueError,OSError,KeyError,TypeError):
         with db:
-            db.execute("UPDATE protection_lists SET state='NEEDS_ATTENTION',checked_at=CURRENT_TIMESTAMP WHERE ref=?",(ref,))
+            changed=db.execute("""UPDATE protection_lists SET state='NEEDS_ATTENTION',checked_at=CURRENT_TIMESTAMP
+                               WHERE ref=? AND state<>'NEEDS_ATTENTION'""",(ref,))
+            if changed.rowcount:
+                log_activity(db,"warning","Protection check incomplete","Binance did not confirm all linked order details.",
+                             symbol=row[1])
         raise
     return classify(db,row)
 

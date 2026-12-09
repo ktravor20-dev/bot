@@ -7,14 +7,16 @@ import time
 from urllib.parse import urlencode
 
 from demo_config import demo_credentials
+from demo_orders import DemoError
+from trade_activity import add as log_activity, friendly_exchange
 from tradebot import DEFAULT_DB, demo_get, init_db
-from protection import DEFAULT_STOP, DEFAULT_TARGET, prepare, submit_list, sync
+from protection import DEFAULT_STOP, DEFAULT_TARGET, ProtectionError, prepare, submit_list, sync
 
 PAIR = "ETHUSDT"
 BUDGET = "15"
 DAY_MS = 86_400_000
 STRATEGY = "demo-20d-breakout-v1"
-WAIT = "Verify one linked Demo order with both exits active before enabling."
+WAIT = "Before you can turn this on, Binance Demo needs to confirm both exits on one protected test buy."
 DISCLAIMER = "Experimental ETH strategy, 15 virtual USDT max per entry. Not validated for real money."
 
 
@@ -132,12 +134,14 @@ class DemoAuto:
                 if self.enabled:
                     with closing(init_db(self.db_path)) as db:
                         self.once(db)
-            except Exception:
+            except Exception as exc:
                 # Do not expose credentials or repeat a failing autonomous request. User can inspect
                 # the journal and re-arm; any submitted intent remains durable for reconciliation.
                 with self.lock:
                     self.enabled=False
                 with closing(init_db(self.db_path)) as db, db:
-                    db.execute("INSERT INTO events(action,outcome) VALUES ('demo_auto','paused_after_error')")
+                    why = (friendly_exchange(exc.code) if isinstance(exc,DemoError) else str(exc)
+                           if isinstance(exc,ProtectionError) else "The connection or order check did not finish.")
+                    log_activity(db,"warning","Automatic trading paused",why,symbol=PAIR)
             self.wake.wait(90)
             self.wake.clear()

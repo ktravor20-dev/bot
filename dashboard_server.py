@@ -17,8 +17,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from demo_config import CredentialError, demo_credentials
 from demo_orders import DemoError, MAX_USDT, NONTERMINAL, PAIRS, request_demo, submit
 from tradebot import DEFAULT_DB, demo_get, init_db
+from trade_activity import add as log_activity, friendly_exchange, timeline
 import live_preview
 from demo_auto import DemoAuto
+from trade_monitor import TradeMonitor
 from protection import MAX_FREE_USDT_FRACTION, USDT_CENT
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
@@ -41,8 +43,8 @@ def tone(reason):
     if isinstance(reason, (CredentialError, UserError)):
         return str(reason)
     if isinstance(reason, DemoError):
-        return str(reason)
-    return "The dashboard could not complete the request. Check the journal before retrying an order."
+        return friendly_exchange(reason.code)
+    return "Tradebot could not finish the request. If you tried to place an order, check Events before trying again."
 
 
 class UserError(ValueError):
@@ -115,6 +117,7 @@ def journal(db):
         old["gross_entry"] += raw_cost
         old["basis_qty"] += consumed
         old["missing_basis"] |= bool(remaining)
+        old["position_closed"] = not remaining and not lots[symbol]
         old["time"] = max(ts, old["time"])
         old["pnl"] = (old["pnl"] + proceeds - cost
                       if old["pnl"] is not None and known_fee and not remaining else None)
@@ -155,7 +158,7 @@ def journal(db):
         x["exit"] = text(gross_exit / x["quantity"]) if x["quantity"] else None
         for name in ("pnl", "quantity", "proceeds"):
             x[name] = text(x[name])
-    events = db.execute("SELECT occurred_at,action,outcome FROM events ORDER BY id DESC LIMIT 30").fetchall()
+    events = timeline(db,orders,rows,closed_list)
     return dict(positions=positions, closed=closed_list[:100], realized=text(realized),
                 orders=orders[:100], events=events,
                 protections=[dict(symbol=s, state=v[3], ref=v[5]) for s,v in protection.items()])
@@ -366,7 +369,24 @@ class Dashboard(BaseHTTPRequestHandler):
             if not isinstance(data.get("symbol"), str):
                 raise UserError("Invalid pair.")
             with closing(init_db(DEFAULT_DB)) as db:
-                return self.out(close_position(db, data["symbol"], data.get("request_id"), demo_credentials()))
+                symbol, ref = data["symbol"], data.get("request_id")
+                try:
+                    return self.out(close_position(db,symbol,ref,demo_credentials()))
+                except PUBLIC_ERRORS as exc:
+                    # If a sell intent exists, its exchange status is the source of truth.
+                    linked = "TB_"+hashlib.sha256(("dash-close-"+ref).encode()).hexdigest()[:30] if isinstance(ref,str) else None
+                    order = db.execute("SELECT status FROM orders WHERE client_order_id=?",(linked,)).fetchone()
+                    if not order and symbol in PAIRS:
+                        detail = tone(exc) if isinstance(exc,(UserError,CredentialError,DemoError)) else "The validation or connection check did not finish."
+                        with db:
+                            log_activity(db,"error","Manual close not sent",detail,symbol=symbol)
+                        return self.out({"error":"No sell was sent. "+detail},409)
+                    if order:
+                        if order[0]=="REJECTED":
+                            return self.out({"error":"Binance refused the sell. "+tone(exc)},409)
+                        return self.out({"error":"Binance did not confirm the sell. Check Events before trying again.",
+                                         "uncertain":True},503)
+                    raise
         except PUBLIC_ERRORS as exc:
             return self.out({"error": tone(exc)}, 409 if isinstance(exc, UserError) else 503)
 
@@ -387,12 +407,16 @@ def main():
         server.manual_close = args.allow_demo_close and demo_execution
         server.auto_engine = DemoAuto(args.allow_demo_auto and demo_execution)
         threading.Thread(target=server.auto_engine.loop,daemon=True).start()
+        monitor=TradeMonitor(skip=lambda item: server.auto_engine.enabled
+                             and item[0]=="list" and item[1].startswith("demo-auto-"))
+        threading.Thread(target=monitor.loop,daemon=True).start()
         print("Tradebot Dashboard: http://" + server.address, flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            monitor.stop.set()
             server.auto_engine.stop.set()
             server.auto_engine.wake.set()
 
