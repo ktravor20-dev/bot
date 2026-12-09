@@ -99,6 +99,10 @@ def journal(db):
         old["pnl"] = (old["pnl"] + proceeds - cost
                       if old["pnl"] is not None and known_fee and not remaining else None)
     pending = {o["symbol"] for o in orders if o["status"] in NONTERMINAL}
+    protection = {}
+    for symbol, target, stop, qty, state, when, ref in db.execute(
+            "SELECT symbol,target_price,stop_price,quantity,state,checked_at,ref FROM protection_lists ORDER BY rowid"):
+        protection[symbol] = (target, stop, qty, state, when, ref)
     positions = []
     for symbol, queue in sorted(lots.items()):
         qty = sum((lot[0] for lot in queue), ZERO)
@@ -106,9 +110,17 @@ def journal(db):
             continue
         cost = sum((lot[1] for lot in queue), ZERO)
         known = symbol not in incomplete and all(lot[2] for lot in queue)
+        bracket = protection.get(symbol)
+        active = bracket is not None and bracket[3] == "ACTIVE"
         positions.append(dict(symbol=symbol, quantity=text(qty), entry=text(cost / qty),
-                              cost=text(cost) if known else None, stop=None, target=None,
-                              closable=(symbol in PAIRS and symbol not in pending and symbol not in incomplete)))
+                              cost=text(cost) if known else None,
+                              stop=bracket[1] if active else None, target=bracket[0] if active else None,
+                              protection_state=bracket[3] if bracket else None,
+                              protected_quantity=bracket[2] if active else None,
+                              protection_checked=bracket[4] if bracket else None,
+                              protection_ref=bracket[5] if bracket else None,
+                              closable=(symbol in PAIRS and symbol not in pending and symbol not in incomplete
+                                        and (not bracket or bracket[3] in {"REJECTED","NO_ENTRY","EXIT_FILLED"}))))
     closed_list = sorted(closed.values(), key=lambda x: x["time"], reverse=True)
     realized = (None if incomplete or any(x["pnl"] is None for x in closed_list)
                 else sum((x["pnl"] for x in closed_list), ZERO))
@@ -117,7 +129,8 @@ def journal(db):
             x[name] = text(x[name])
     events = db.execute("SELECT occurred_at,action,outcome FROM events ORDER BY id DESC LIMIT 30").fetchall()
     return dict(positions=positions, closed=closed_list[:100], realized=text(realized),
-                orders=orders[:100], events=events)
+                orders=orders[:100], events=events,
+                protections=[dict(symbol=s, state=v[3], ref=v[5]) for s,v in protection.items()])
 
 
 def market(symbol, interval):
@@ -295,6 +308,16 @@ class Dashboard(BaseHTTPRequestHandler):
                 if data.get("enabled") is not False:
                     raise UserError("Invalid automatic trading setting.")
                 return self.out({"auto": False})
+            if self.path == "/api/protection-sync":
+                from protection import ProtectionError, sync
+                ref = data.get("ref")
+                if not isinstance(ref,str) or not 1 <= len(ref) <= 40:
+                    raise UserError("Invalid protection reference.")
+                try:
+                    with closing(init_db(DEFAULT_DB)) as db:
+                        return self.out({"state":sync(db,ref,demo_credentials())})
+                except ProtectionError as exc:
+                    raise UserError(str(exc)) from None
             if self.path != "/api/close":
                 return self.out({"error": "Not found."}, 404)
             if not self.server.manual_close:

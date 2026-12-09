@@ -39,36 +39,41 @@ Never put credentials in the example file or share the real file.
 Run `python3 tradebot.py check-account` to verify the signed connection.
 It does not print balances or log credentials. Do not use live keys.
 
-## Manually submit to Spot Demo
+## Protected Spot Demo entries
 
-Use an HMAC API key created in **Binance Demo**, not the live API page.
-Supply it privately on the computer running the bot; never paste it into
-chat, source control, or command arguments. The two variables from the
-connection check are also used for orders; the key needs Demo Spot trading
-permission. After `check-account` works, validate without placing anything:
+New Tradebot buys cannot use the unprotected market-order route. Each new
+entry uses one linked OTOCO list on Binance Spot Demo: an immediate (fill-or-kill)
+limit buy, a take-profit limit sell and a stop-loss market sell. If the entry
+does not fill completely, the order is intended to expire rather than leave
+a partially protected buy. Binance activates the two exits only after it
+fully fills the entry. The working limit price is used to compute the demo
+defaults: 1.5% below for the stop and 3% above for the target. These are test
+parameters, not a validated strategy. A stop trigger does not guarantee the
+execution price. Fee reserves and Binance quantity steps may leave dust.
 
-```sh
-python3 demo_orders.py validate-order --symbol BTCUSDT --side BUY --usdt 15 --ref validation-1
-```
-
-To intentionally submit one virtual-fund order, use the following only after
-checking the pair, side, and amount. The amount is in USDT for both sides;
-a SELL uses coins in the Demo account. Binance decides precision, minimum
-amount, available balance, and fills. The integration caps the requested
-amount at 25 USDT per order and only supports the specified Spot pairs.
+Preview the bracket without submitting it:
 
 ```sh
-TRADEBOT_DEMO_ORDERS=1 python3 demo_orders.py place-order --submit-demo --symbol BTCUSDT --side BUY --usdt 15 --ref demo-1
-python3 demo_orders.py order-status --symbol BTCUSDT --ref demo-1
+.venv/bin/python protection.py preview --symbol ETHUSDT --usdt 15 --ref preview-1
 ```
 
-Each intentional order needs a new reference. If a submission times out or
-its result is unclear, use **the same reference** with `order-status`.
-Do not delete the database, change references, or resend to recover an
-uncertain order. An unresolved order blocks further submissions for that
-pair. This build has no scheduler, position management, stop-losses, or
-automatic strategy wiring. Keep it on Demo; a Demo fill is not evidence
-of live performance.
+The preview uses Binance's non-executing entry test and real symbol filters.
+It does not prove Binance will accept or activate the whole linked list.
+If you intentionally submit a virtual-fund entry, use a fresh reference:
+
+```sh
+TRADEBOT_DEMO_ORDERS=1 .venv/bin/python protection.py place --submit-demo --symbol ETHUSDT --usdt 15 --ref demo-1
+.venv/bin/python protection.py sync --ref demo-1
+```
+
+If anything times out, **do not resend**, and check that same reference.
+The local intent is written before exchange submission. The dashboard reports
+TP/SL only on confirmed active protection, and the **Check protection** button
+refreshes all legs. This release does not cancel protection for manual close:
+both exchange legs must be reconciled before a new action. The initial
+unprotected BTC smoke-test position is unchanged. Do not assume a bracket is
+active just because its entry was filled: check for **ACTIVE** or investigate
+the warning. Automatic strategy entries remain disabled.
 
 - [Official Binance Demo API documentation](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md)
 - `research/` holds historical experiments and tests, separate from deployment.
@@ -88,8 +93,8 @@ from Binance Spot Demo. Positions/P&L reflect only SQLite fills, with FIFO
 cost basis; outside trades and transfers are not included. Unrealized figures
 use the latest displayed Demo price, not a guaranteed exit fill. Non-USDT/non-base
 fees and unavailable basis are marked unknown rather than silently discarded.
-There are no exchange-side protective stops on existing manual positions;
-take profit and stop loss correctly show **Not set**.
+The older manual smoke-test position has no attached exits; its take profit
+and stop loss still show **Not set**. New protected entries use the flow above.
 
 For a local **manual Demo close** review, restart with
 `TRADEBOT_DEMO_ORDERS=1 .venv/bin/python dashboard_server.py --allow-demo-close`.

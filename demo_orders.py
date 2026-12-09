@@ -40,8 +40,11 @@ def request_demo(method, endpoint, params, credentials):
         ("POST", "/api/v3/order"), ("POST", "/api/v3/order/test"),
         ("GET", "/api/v3/order"), ("GET", "/api/v3/myTrades"),
         ("GET", "/api/v3/account"), ("GET", "/api/v3/openOrders"),
+        ("POST", "/api/v3/orderList/otoco"), ("GET", "/api/v3/orderList"),
     }:
         raise ValueError("Invalid Demo method or endpoint")
+    if (method, endpoint) == ("POST", "/api/v3/order") and params.get("side") != "SELL":
+        raise ValueError("New Demo buys must have take-profit and stop-loss attached.")
     key, secret = credentials
     timestamp = demo_get("/api/v3/time")["serverTime"]
     if type(timestamp) is not int or timestamp <= 0:
@@ -161,6 +164,8 @@ def save_order(db, cid, reply, trades=None):
 
 def submit(db, params, reference, credentials, send=None):
     """Submit once; leave unknown outcomes pending for lookup, never retry a POST."""
+    if params.get("side") != "SELL":
+        raise ValueError("New Demo buys must have take-profit and stop-loss attached.")
     send = request_demo if send is None else send
     cid = params["newClientOrderId"]
     reserve(db, params, reference)
@@ -214,6 +219,13 @@ def main(argv=None):
     placing = args.action == "place-order"
     if placing and (not args.submit_demo or os.environ.get("TRADEBOT_DEMO_ORDERS") != "1"):
         parser.error("Demo submission requires --submit-demo and TRADEBOT_DEMO_ORDERS=1")
+    if args.action in ("place-order", "validate-order") and args.side == "BUY":
+        from protection import main as bracket_main
+        if args.db != DEFAULT_DB:
+            parser.error("Protected buys use the primary Tradebot journal.")
+        return bracket_main(
+            ["place" if placing else "preview", "--symbol", args.symbol, "--usdt", args.usdt,
+             "--ref", args.ref] + (["--submit-demo"] if placing else []))
     try:
         credentials = demo_credentials()
     except CredentialError as exc:

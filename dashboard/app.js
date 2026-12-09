@@ -119,9 +119,38 @@ function positions() {
     button.disabled=!p.closable || !state.journal.close_enabled || state.busy || !state.account || Boolean(state.accountError);
     button.title=button.disabled?"Requires a connected Demo account, eligible position, and enabled manual close.":"Open confirmation";
     button.onclick=()=>{state.closeSymbol=p.symbol; $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal"; $("confirm-close").showModal();};
-    actions.append(button); card.append(top,dl,actions); root.append(card);
+    actions.append(button);
+    if(p.protection_state) {
+      const description=p.protection_state==="ACTIVE"?
+        "Both exits confirmed at last check · "+p.protection_checked+" UTC · "+fmt(p.protected_quantity,12)+" coins protected":
+        "Protection: "+p.protection_state.replaceAll("_"," ").toLowerCase()+" · "+p.protection_ref;
+      actions.append(element("p",description,p.protection_state==="ACTIVE"?"muted":"warning"));
+    }
+    card.append(top,dl,actions); root.append(card);
   }
   status("unrealized",fmt(canMark?total:null),canMark?sign(total):"");
+}
+function protectionControls() {
+  const root=$("protection-list"), entries=state.journal?.protections||[];
+  root.hidden=!entries.length;
+  root.replaceChildren();
+  for(const entry of entries) {
+    const row=element("div",undefined,"setting protection-row");
+    row.append(element("span",entry.symbol+" · "+entry.state.replaceAll("_"," ")));
+    const button=element("button","Check protection");
+    button.onclick=async()=>{
+      button.disabled=true;
+      try {
+        const r=await api("/api/protection-sync",{ref:entry.ref});
+        note(entry.symbol+" protection: "+r.state.replaceAll("_"," "));
+      } catch(err) {note(err.message);}
+      finally {
+        try{state.journal=await api("/api/journal");}catch(_err){}
+        render();
+      }
+    };
+    row.append(button);root.append(row);
+  }
 }
 function render() {
   if(state.mode!=="demo") return;
@@ -135,13 +164,14 @@ function render() {
   $("auto").setAttribute("aria-checked",String(j?.auto===true));
   $("auto").disabled=!j;
   status("close-note",j?.close_enabled?"Manual Demo closes enabled for this run. Each sell asks for confirmation.":"Manual Demo closes are disabled for this run.","muted");
-  positions();
+  positions(); protectionControls();
   table("open-orders",["Pair","Side","Type","Status","Price","Filled / amount"],(a?.open_orders||[]).map(o=>[o.symbol,o.side,o.type,o.status,fmt(o.price,8),fmt(o.executedQty,12)+" / "+fmt(o.origQty,12)]),a?"No open orders on Binance Spot Demo.":"Account order data unavailable.");
   table("order-history",["Pair","Side","Status","Requested USDT","Recorded (UTC)"],(j?.orders||[]).map(o=>[o.symbol,o.side,o.status,fmt(o.requested),o.created]),j?"No Tradebot orders yet.":"Journal unavailable.");
   table("closed-trades",["Pair","Quantity sold","Proceeds USDT","Realized P&L USDT","Time"],(j?.closed||[]).map(o=>[o.symbol,fmt(o.quantity,12),fmt(o.proceeds),[fmt(o.pnl),sign(o.pnl)],new Date(o.time).toLocaleString()]),"No Tradebot sales recorded yet.");
   table("balances",["Asset","Available","Locked"],(a?.assets||[]).map(x=>[x.asset,fmt(x.free,12),fmt(x.locked,12)]),a?"No nonzero balances.":"Demo balances unavailable.");
   table("event-feed",["Time","Event","Result"],[...state.feed.map(([t,s,v,c])=>[t,s+" price",[v,c]]),
     ...(j?.orders||[]).slice(0,8).map(o=>[o.created,o.symbol+" "+o.side,o.status]),
+    ...(j?.protections||[]).map(x=>["—",x.symbol+" protection",x.state+" · "+x.ref]),
     ...(j?.events||[])], "Waiting for updates.");
 }
 async function accountLoop() {

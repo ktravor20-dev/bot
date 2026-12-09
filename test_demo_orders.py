@@ -18,10 +18,10 @@ class DemoOrderTests(unittest.TestCase):
         self.path = Path(scratch.name) / "orders.sqlite"
         self.db = init_db(self.path)
         self.addCleanup(self.db.close)
-        self.params = demo.market_order("BTCUSDT", "BUY", "15", "my-first-demo")
+        self.params = demo.market_order("BTCUSDT", "SELL", "15", "my-first-demo")
         self.cid = self.params["newClientOrderId"]
         self.credentials = ("fake", "not-a-secret")
-        self.reply = dict(symbol="BTCUSDT", side="BUY", clientOrderId=self.cid,
+        self.reply = dict(symbol="BTCUSDT", side="SELL", clientOrderId=self.cid,
                           status="FILLED", orderId=24, executedQty="0.002", transactTime=52)
         self.fill = dict(price="7500", qty="0.002", commission="0.00001", commissionAsset="BTC")
 
@@ -42,7 +42,7 @@ class DemoOrderTests(unittest.TestCase):
             demo.submit(self.db, self.params, "my-first-demo", self.credentials, send)
         self.assertEqual(self.db.execute("SELECT status FROM orders").fetchone(), ("SUBMISSION_UNKNOWN",))
         with self.assertRaisesRegex(ValueError, "previous order"):
-            demo.submit(self.db, demo.market_order("BTCUSDT", "BUY", "10", "another"),
+            demo.submit(self.db, demo.market_order("BTCUSDT", "SELL", "10", "another"),
                         "another", self.credentials, send)
         send.assert_called_once()
         trade = {**self.fill, "id": 320, "time": 52, "symbol": "BTCUSDT", "orderId": 24}
@@ -56,7 +56,7 @@ class DemoOrderTests(unittest.TestCase):
     def test_rejects_live_or_unbounded_orders(self):
         for symbol, amount in [("BTCUSD", "15"), ("BTCUSDT", "25.01"), ("BTCUSDT", "0"), ("BTCUSDT", "NaN")]:
             with self.assertRaises(ValueError):
-                demo.market_order(symbol, "BUY", amount, "try")
+                demo.market_order(symbol, "SELL", amount, "try")
         with self.assertRaises(ValueError):
             demo.request_demo("POST", "https://api.binance.com/api/v3/order", {}, self.credentials)
 
@@ -76,6 +76,6 @@ class DemoOrderTests(unittest.TestCase):
             db.executescript("CREATE TABLE events(id INTEGER PRIMARY KEY, occurred_at TEXT, action TEXT, outcome TEXT); "
                              "INSERT INTO events VALUES (1, NULL, 'probe', 'ok'); PRAGMA user_version=1;")
         with contextlib.closing(init_db(p)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
             self.assertEqual(db.execute("SELECT action,outcome FROM events").fetchone(), ("probe", "ok"))
             self.assertIn("requested_quote", {row[1] for row in db.execute("PRAGMA table_info(orders)")})

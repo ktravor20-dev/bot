@@ -61,3 +61,5 @@ dl{margin:0}dl div,.setting{display:flex;justify-content:space-between;align-ite
 #toast{position:fixed;bottom:1rem;right:1rem;padding:.85rem;max-width:min(30rem,90vw);z-index:10;color:var(--accent)}
 .candle-plot{min-height:0;aspect-ratio:850/320}section{scroll-margin-top:.8rem}.statusbar label{color:var(--muted)}.chart-controls label{display:flex;align-items:center;gap:.35rem}
 @media(max-width:500px){.account-select{margin-left:0}.chart-controls select{padding:.3rem}.chart-price{font-size:1.2rem}.candle-plot{min-height:145px}}
+
+#protection-list{margin-top:.8rem;padding:0 .85rem}.protection-row:last-child{border-bottom:0}

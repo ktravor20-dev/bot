@@ -1,0 +1,93 @@
+from contextlib import closing
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+import protection as p
+import demo_orders
+from tradebot import init_db
+
+
+class ProtectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db=init_db(Path(tmp.name)/"journal.sqlite")
+        self.addCleanup(self.db.close)
+        self.info=dict(symbol="ETHUSDT",isSpotTradingAllowed=True,status="TRADING",otoAllowed=True,
+            ocoAllowed=True,orderTypes=["LIMIT","LIMIT_MAKER","STOP_LOSS"],baseAssetPrecision=8,
+            filters=[dict(filterType="PRICE_FILTER",tickSize="0.01",minPrice="0.01",maxPrice="100000"),
+                     dict(filterType="LOT_SIZE",stepSize="0.0001",minQty="0.0001",maxQty="100"),
+                     dict(filterType="MARKET_LOT_SIZE",stepSize="0",minQty="0",maxQty="25"),
+                     dict(filterType="NOTIONAL",minNotional="5",maxNotional="100000")])
+        self.creds=("dummy","dummy")
+        self.ref="case-1"
+        self.list_id,self.b,self.t,self.s=p.ids(self.ref)
+        self.params=p.prices_and_qty("ETHUSDT","15",self.ref,"1.5","3",self.info,"3000","2999","0.001")
+
+    def test_build_limits_enforces_bracket_and_rounds_to_exchange(self):
+        self.assertEqual(self.params["workingTimeInForce"],"FOK")
+        self.assertEqual(self.params["pendingAbovePrice"],"3090.00")
+        self.assertEqual(self.params["pendingBelowStopPrice"],"2955.00")
+        self.assertLess(p.decimal(self.params["pendingQuantity"]),p.decimal(self.params["workingQuantity"]))
+        for info,last,budget in (({**self.info,"otoAllowed":False},"2999","15"),(self.info,"2940","15"),(self.info,"2999","5")):
+            with self.assertRaises(p.ProtectionError):
+                p.prices_and_qty("ETHUSDT",budget,self.ref,"1.5","3",info,"3000",last,"0.001")
+
+    def test_unprotected_buy_is_blocked_before_any_request(self):
+        params=demo_orders.market_order("ETHUSDT","BUY","15","not-allowed")
+        send=Mock()
+        with self.assertRaisesRegex(ValueError,"take-profit"):
+            demo_orders.submit(self.db,params,"not-allowed",self.creds,send)
+        send.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone(),(0,))
+
+    def test_preview_uses_only_binance_test_endpoint_for_fees(self):
+        public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"}])
+        send=Mock(return_value={k:{"taker":".001" if k.startswith("standard") else "0"} for k in
+                              ("standardCommissionForOrder","specialCommissionForOrder","taxCommissionForOrder")})
+        result=p.prepare("ETHUSDT","15",self.ref,"1.5","3",self.creds,public,send)
+        self.assertEqual(send.call_args.args[:2],("POST","/api/v3/order/test"))
+        self.assertEqual(result["pendingBelowType"],"STOP_LOSS")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM protection_lists").fetchone(),(0,))
+
+    def reply(self):
+        return dict(symbol="ETHUSDT",listClientOrderId=self.list_id,orderListId=3,
+                    orders=[{"symbol":"ETHUSDT","clientOrderId":cid,"orderId":idx}
+                            for idx,cid in enumerate((self.b,self.t,self.s),10)])
+
+    def test_timeout_records_in_intent_and_never_posts_twice(self):
+        send=Mock(side_effect=[[],TimeoutError(),[]])
+        with self.assertRaises(TimeoutError):
+            p.submit_list(self.db,self.params,self.ref,"15",self.creds,send)
+        with self.assertRaisesRegex(p.ProtectionError,"already used"):
+            p.submit_list(self.db,self.params,self.ref,"15",self.creds,send)
+        self.assertEqual([c.args[0] for c in send.call_args_list].count("POST"),1)
+        self.assertEqual(self.db.execute("SELECT state FROM protection_lists").fetchone(),("UNKNOWN",))
+
+    def test_protection_confirmed_only_when_both_exits_are_open(self):
+        calls=[]
+        def send(method, route, params, _):
+            calls.append((method, route))
+            if route.endswith("/openOrders"): return []
+            if "/orderList" in route: return self.reply()
+            if route.endswith("/myTrades"):
+                return [dict(id=99,orderId=10,symbol="ETHUSDT",time=100,qty="0.0050",
+                             price="3000",commission="0.000005",commissionAsset="ETH")]
+            cid=params["origClientOrderId"]
+            pick={self.b:(10,"BUY","FILLED"),self.t:(11,"SELL","NEW"),self.s:(12,"SELL","NEW")}
+            oid,side,status=pick[cid]
+            return dict(clientOrderId=cid,orderId=oid,symbol="ETHUSDT",side=side,status=status,
+                        executedQty="0.0050" if cid==self.b else "0")
+        self.assertEqual(p.submit_list(self.db,self.params,self.ref,"15",self.creds,send),"ACCEPTED_UNVERIFIED")
+        self.assertEqual(p.sync(self.db,self.ref,self.creds,send),"ACTIVE")
+        from dashboard_server import journal
+        pos=journal(self.db)["positions"][0]
+        self.assertEqual(pos["stop"],"2955.00")
+        self.assertEqual(pos["target"],"3090.00")
+        self.assertFalse(pos["closable"])
+        with self.db:
+            self.db.execute("UPDATE orders SET status='EXPIRED' WHERE client_order_id=?",(self.s,))
+        r=self.db.execute("SELECT ref,symbol,entry_id,target_id,stop_id,quantity FROM protection_lists").fetchone()
+        self.assertEqual(p.classify(self.db,r),"NEEDS_ATTENTION")

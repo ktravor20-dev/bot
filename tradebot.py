@@ -54,6 +54,22 @@ CREATE TABLE IF NOT EXISTS fills (
     executed_at_ms INTEGER NOT NULL,
     PRIMARY KEY (symbol, exchange_trade_id)
 );
+CREATE TABLE IF NOT EXISTS protection_lists (
+    ref TEXT PRIMARY KEY,
+    list_client_id TEXT UNIQUE NOT NULL,
+    symbol TEXT NOT NULL,
+    entry_id TEXT NOT NULL REFERENCES orders(client_order_id),
+    target_id TEXT NOT NULL REFERENCES orders(client_order_id),
+    stop_id TEXT NOT NULL REFERENCES orders(client_order_id),
+    entry_price TEXT NOT NULL,
+    target_price TEXT NOT NULL,
+    stop_price TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    state TEXT NOT NULL,
+    exchange_id TEXT UNIQUE,
+    checked_at TEXT
+);
+
 """
 
 
@@ -67,14 +83,15 @@ def init_db(path):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (0, 1, 2):
+        if version not in (0, 1, 2, 3):
             raise RuntimeError("Unsupported Tradebot schema version")
         for statement in SCHEMA.split(";"):
             if statement.strip():
                 db.execute(statement)
         if version < 2:
             db.execute("ALTER TABLE orders ADD COLUMN requested_quote TEXT")
-            db.execute("PRAGMA user_version=2")
+        if version < 3:
+            db.execute("PRAGMA user_version=3")
         db.commit()
         return db
     except Exception:
@@ -91,7 +108,8 @@ class NoRedirect(HTTPRedirectHandler):
 def demo_get(path, query="", key=None):
     """Read exactly one allowlisted Binance Spot Demo endpoint."""
     if path not in ("/api/v3/ping", "/api/v3/time", "/api/v3/account",
-                    "/api/v3/klines", "/api/v3/ticker/price", "/api/v3/exchangeInfo"):
+                    "/api/v3/klines", "/api/v3/ticker/price", "/api/v3/exchangeInfo",
+                    "/api/v3/ticker/bookTicker"):
         raise ValueError("Endpoint is not allowed")
     url = DEMO_ORIGIN + path + ("?" + query if query else "")
     headers = {"X-MBX-APIKEY": key} if key else {}
