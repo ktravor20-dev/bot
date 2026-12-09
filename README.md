@@ -30,10 +30,14 @@ SQLite backup API for backups while the bot is running.
 ## Verify Binance Spot Demo
 
 `python3 tradebot.py probe` checks public Demo connectivity without keys.
-On the intended deployment host, set `BINANCE_DEMO_API_KEY` and
-`BINANCE_DEMO_API_SECRET` in a private environment and run
-`python3 tradebot.py check-account`. This only verifies a signed account
-request; it never prints balances or logs credentials. Do not use a live key.
+Copy `.env.example` to `.env` if needed, run `chmod 600 .env`, and
+fill in both Demo values after the equals signs. Tradebot reads the project
+file without executing it. A complete pair of shell environment variables
+takes precedence; a partial pair is rejected. The file is ignored by Git.
+Never put credentials in the example file or share the real file.
+
+Run `python3 tradebot.py check-account` to verify the signed connection.
+It does not print balances or log credentials. Do not use live keys.
 
 ## Manually submit to Spot Demo
 

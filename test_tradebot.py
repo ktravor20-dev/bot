@@ -40,7 +40,7 @@ class TradebotTests(unittest.TestCase):
             tradebot.demo_get("/api/v3/order")
 
     def test_missing_credentials_does_not_connect(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), patch("demo_config.ENV_FILE", Path(directory) / "missing.env"):
             with patch.object(tradebot, "demo_get") as request, redirect_stdout(io.StringIO()) as out:
                 code = tradebot.main(["--db", str(Path(directory) / "db"), "check-account"])
             self.assertEqual(code, 1)

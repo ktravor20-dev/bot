@@ -13,6 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
+from demo_config import CredentialError, demo_credentials
 from demo_tls import demo_https_handler
 
 DEMO_ORIGIN = "https://demo-api.binance.com"
@@ -127,11 +128,7 @@ def main(argv=None):
                 if demo_get("/api/v3/ping") != {}:
                     raise ValueError("Unexpected Demo ping response")
             else:
-                key = os.environ.get("BINANCE_DEMO_API_KEY")
-                secret = os.environ.get("BINANCE_DEMO_API_SECRET")
-                if not key or not secret:
-                    raise ValueError("Demo credentials are not configured")
-                verify_account(key, secret)
+                verify_account(*demo_credentials())
             outcome = "ok"
         except HTTPError as exc:
             outcome = f"http_{exc.code}"
@@ -139,9 +136,11 @@ def main(argv=None):
             outcome = ("tls_certificate_verification_failed"
                        if isinstance(exc.reason, ssl.SSLCertVerificationError)
                        else "connection_or_response_failed")
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except CredentialError as exc:
             outcome = ("missing_demo_credentials" if str(exc) == "Demo credentials are not configured"
-                       else "connection_or_response_failed")
+                       else "invalid_demo_credentials_config")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            outcome = "connection_or_response_failed"
         with db:
             db.execute("INSERT INTO events(action, outcome) VALUES (?, ?)", (args.action, outcome))
         print(json.dumps({"mode": "SPOT_DEMO", "action": args.action, "outcome": outcome}))

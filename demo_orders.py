@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
+from demo_config import CredentialError, demo_credentials
 from demo_tls import demo_https_handler
 from tradebot import DEFAULT_DB, NoRedirect, demo_get, init_db
 
@@ -212,14 +213,13 @@ def main(argv=None):
     placing = args.action == "place-order"
     if placing and (not args.submit_demo or os.environ.get("TRADEBOT_DEMO_ORDERS") != "1"):
         parser.error("Demo submission requires --submit-demo and TRADEBOT_DEMO_ORDERS=1")
-    key = os.environ.get("BINANCE_DEMO_API_KEY")
-    secret = os.environ.get("BINANCE_DEMO_API_SECRET")
-    if not key or not secret:
-        parser.error("Set the Binance Demo credentials privately in this environment")
+    try:
+        credentials = demo_credentials()
+    except CredentialError as exc:
+        parser.error(str(exc))
     params = market_order(args.symbol, getattr(args, "side", "BUY"),
                           getattr(args, "usdt", "1"), args.ref)
     cid = params["newClientOrderId"]
-    credentials = key, secret
     try:
         if args.action == "validate-order":
             if request_demo("POST", "/api/v3/order/test", params, credentials) != {}:
