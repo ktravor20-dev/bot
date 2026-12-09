@@ -68,8 +68,8 @@ TRADEBOT_DEMO_ORDERS=1 .venv/bin/python protection.py place --submit-demo --symb
 
 If anything times out, **do not resend**, and check that same reference.
 The local intent is written before exchange submission. The dashboard reports
-TP/SL only on confirmed active protection, and the **Check protection** button
-refreshes all legs. This release does not cancel protection for manual close:
+TP/SL only on confirmed active protection, and the local dashboard refreshes all legs in the background. A delayed check
+keeps the last confirmed prices labeled as such and retries automatically. This release does not cancel protection for manual close:
 both exchange legs must be reconciled before a new action. The initial
 unprotected BTC smoke-test position is unchanged. Do not assume a bracket is
 active just because its entry was filled: check for **ACTIVE** or investigate

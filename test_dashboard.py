@@ -184,3 +184,18 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(check(self.db,pending_checks(self.db)[0],("dummy","dummy"),send=fake),"FILLED")
         self.assertEqual(pending_checks(self.db),[])
         self.assertTrue(any(e["title"].startswith("Sell filled") for e in d.journal(self.db)["events"]))
+
+    def test_monitor_retries_a_delayed_check_without_ui_or_auto_enabled(self):
+        from demo_orders import reserve,market_order
+        from trade_monitor import TradeMonitor
+        params=market_order("BTCUSDT","SELL","15","monitor-retry")
+        reserve(self.db,params,"monitor-retry")
+        from unittest.mock import Mock
+        read=Mock(side_effect=[TimeoutError,"NEW"])
+        credentials=Mock(return_value=("dummy","dummy"))
+        monitor=TradeMonitor(self.path)
+        monitor.once(self.db,now=1,reader=read,credentials=credentials)
+        monitor.once(self.db,now=4,reader=read,credentials=credentials)
+        self.assertEqual(read.call_count,1)
+        monitor.once(self.db,now=6,reader=read,credentials=credentials)
+        self.assertEqual(read.call_count,2)

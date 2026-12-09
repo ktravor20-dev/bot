@@ -1,6 +1,7 @@
 """Keep local trade activity current using Binance Demo order lookups only."""
 from contextlib import closing
 import threading
+from time import monotonic
 
 from demo_config import demo_credentials
 from demo_orders import DemoError, reconcile, request_demo
@@ -34,27 +35,38 @@ def check(db, item, creds, send=request_demo):
 
 
 class TradeMonitor:
-    """One status refresh at a time; unresolved orders remain in the journal."""
-    def __init__(self, db_path=DEFAULT_DB, skip=None):
+    """Refresh exchange-side exits without a browser or an auto-strategy toggle."""
+    def __init__(self, db_path=DEFAULT_DB):
         self.db_path=db_path
-        self.skip=skip or (lambda item: False)
         self.stop=threading.Event()
-        self.cursor=0
+        self.schedule={}
 
-    def once(self, db):
-        items=[item for item in pending_checks(db) if not self.skip(item)]
-        if items:
-            item=items[self.cursor % len(items)]
-            self.cursor+=1
-            check(db,item,demo_credentials())
+    def once(self, db, *, now=None, reader=None, credentials=None):
+        now=monotonic() if now is None else now
+        reader=check if reader is None else reader
+        credentials=demo_credentials if credentials is None else credentials
+        items=pending_checks(db)
+        self.schedule={item:self.schedule.get(item,(0,0)) for item in items}
+        due=[item for item in items if self.schedule[item][0]<=now]
+        if not due:
+            return
+        item=min(due,key=lambda x:(self.schedule[x][0],x[0]!="list"))
+        fails=self.schedule[item][1]
+        try:
+            reader(db,item,credentials())
+        except (DemoError,ValueError,OSError,KeyError,TypeError,AttributeError):
+            # Retry quickly once, then back off. The reader is GET-only; it
+            # cannot place or cancel an order or assume it was never accepted.
+            fails+=1
+            self.schedule[item]=(now+min(30,5*(2**min(fails-1,3))),fails)
+        else:
+            self.schedule[item]=(now+(12 if item[0]=="list" else 30),0)
 
     def loop(self):
         while not self.stop.is_set():
             try:
                 with closing(init_db(self.db_path)) as db:
                     self.once(db)
-            except (DemoError,ValueError,OSError,KeyError,TypeError,AttributeError):
-                # The timeline retains the last known status. Do not retry a submission or
-                # generate repeated notices when the exchange is temporarily unreachable.
+            except (OSError,ValueError):
                 pass
-            self.stop.wait(30)
+            self.stop.wait(3)

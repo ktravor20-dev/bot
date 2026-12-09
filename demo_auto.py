@@ -97,12 +97,7 @@ class DemoAuto:
         place=submit_list if place is None else place
         refresh=sync if refresh is None else refresh
         creds=demo_credentials if creds is None else creds
-        # Read-only reconciliation of our recent automatic brackets before deciding again.
-        refs = db.execute("""SELECT ref FROM protection_lists WHERE ref LIKE 'demo-auto-%'
-                             AND state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED')
-                             ORDER BY rowid DESC LIMIT 1""").fetchall()
-        for (ref,) in refs:
-            refresh(db,ref,creds())
+        # A dedicated GET-only monitor refreshes all open orders independently.
         if not ready(db)[0]:
             return
         # No simultaneous linked positions for the one-pair trial.

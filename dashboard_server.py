@@ -410,8 +410,7 @@ def main():
         server.manual_close = args.allow_demo_close and demo_execution
         server.auto_engine = DemoAuto(args.allow_demo_auto and demo_execution)
         threading.Thread(target=server.auto_engine.loop,daemon=True).start()
-        monitor=TradeMonitor(skip=lambda item: server.auto_engine.enabled
-                             and item[0]=="list" and item[1].startswith("demo-auto-"))
+        monitor=TradeMonitor()
         threading.Thread(target=monitor.loop,daemon=True).start()
         print("Tradebot Dashboard: http://" + server.address, flush=True)
         try:

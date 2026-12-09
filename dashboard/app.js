@@ -238,8 +238,8 @@ function positions() {
     controls.append(button); actions.append(controls);
     if(p.protection_state) {
       const description=p.protection_state==="ACTIVE"?
-        "Both exits confirmed at last check · "+p.protection_checked+" UTC · "+fmt(p.protected_quantity,12)+" coins protected":
-        delayed ? ("Binance did not answer the latest check. "+
+        "Both exits confirmed automatically · "+p.protection_checked+" UTC · "+fmt(p.protected_quantity,12)+" coins protected":
+        delayed ? ("Latest Binance check was delayed. Retrying automatically. "+
           (p.stop===null?"Exit status is not yet confirmed.":"Showing the exits last confirmed at "+p.protection_checked+" UTC.")) :
         "Binance did not confirm both exits. Check this position before changing its orders.";
       actions.append(element("p",description,p.protection_state==="ACTIVE"?"muted":"warning"));
@@ -248,28 +248,20 @@ function positions() {
   }
   status("unrealized",fmt(canMark?total:null),canMark?sign(total):"");
 }
-function protectionControls() {
-  const root=$("protection-list"), entries=state.journal?.protections||[];
+function protectionOverview() {
+  const root=$("protection-list");
+  const shown=new Set((state.journal?.positions||[]).map(p=>p.protection_ref));
+  const entries=(state.journal?.protections||[]).filter(entry=>!shown.has(entry.ref) &&
+      !["NO_ENTRY","EXIT_FILLED","REJECTED"].includes(entry.state));
   root.hidden=!entries.length;
   root.replaceChildren();
   for(const entry of entries) {
     const row=element("div",undefined,"setting protection-row");
-    row.append(element("span",entry.symbol+" · "+entry.state.replaceAll("_"," ")));
-    const button=element("button","Check protection");
-    button.onclick=async()=>{
-      button.disabled=true;
-      note("Checking "+entry.symbol+" take-profit and stop-loss…","pending");
-      try {
-        const r=await api("/api/protection-sync",{ref:entry.ref});
-        const [severity,message]=protectionFeedback(r.state);
-        note(message,severity);
-      } catch(err) {note(err.message,err.uncertain?"warning":"error");}
-      finally {
-        try{state.journal=await api("/api/journal");}catch(_err){}
-        render();
-      }
-    };
-    row.append(button);root.append(row);
+    const label=entry.state==="CHECK_DELAYED"?"Binance check delayed; retrying automatically.":
+      entry.state==="NEEDS_ATTENTION"?"Unable to confirm both exits. Tradebot will recheck automatically.":
+      "Waiting for Binance to confirm the entry and exits.";
+    row.append(element("strong",entry.symbol),element("span",label,"muted"));
+    root.append(row);
   }
 }
 function render() {
@@ -292,7 +284,7 @@ function render() {
     status("auto-gate","When both exits are verified on a Demo test buy, come back here to turn the trial on.","warning");
   }
   status("close-note",j?.close_enabled?"Manual Demo closes enabled for this run. Each sell asks for confirmation.":"Manual Demo closes are disabled for this run.","muted");
-  positions(); protectionControls();
+  positions(); protectionOverview();
   table("open-orders",["Pair","Side","Type","Status","Price","Filled / amount"],(a?.open_orders||[]).map(o=>[o.symbol,o.side,o.type,o.status,fmt(o.price,8),fmt(o.executedQty,12)+" / "+fmt(o.origQty,12)]),a?"No open orders on Binance Spot Demo.":"Account order data unavailable.");
   table("order-history",["Pair","Side","Status","Requested USDT","Recorded (UTC)"],(j?.orders||[]).map(o=>[o.symbol,o.side,o.status,fmt(o.requested),o.created]),j?"No Tradebot orders yet.":"Journal unavailable.");
   table("closed-trades",["Closed","Pair","Entry","Exit","Net P&L","Close reason"],(j?.closed||[]).map(o=>[
@@ -310,12 +302,22 @@ function render() {
     if(eventRows[i]) eventRows[i].classList.add("event-"+event.level);
   }
 }
+async function journalLoop() {
+  if(state.mode==="demo") {
+    try {
+      state.journal=await api("/api/journal");
+      if(chartPage&&state.market) plot();
+      render();
+    } catch(_err) {}
+  }
+  setTimeout(journalLoop,5000);
+}
 async function accountLoop() {
   if(state.mode==="demo") {
-    const [j,a]=await Promise.allSettled([api("/api/journal"),api("/api/account")]);
-    if(j.status==="fulfilled") {state.journal=j.value;if(chartPage&&state.market) plot();}
-    if(a.status==="fulfilled") state.account=a.value;
-    state.accountError=a.status==="rejected"?a.reason.message:null;
+    try {
+      state.account=await api("/api/account");
+      state.accountError=null;
+    } catch(err) {state.accountError=err.message;}
     render();
   }
   setTimeout(accountLoop,15000);
@@ -423,4 +425,4 @@ $("confirm-close").addEventListener("close",async()=>{
   }
 });
 $("confirm-close").addEventListener("cancel",()=>{$("confirm-close").returnValue="cancel";});
-if(!livePage){render(); accountLoop(); quoteLoop(); chartLoop();}
+if(!livePage){render(); journalLoop(); accountLoop(); quoteLoop(); chartLoop();}
