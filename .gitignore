@@ -1,0 +1,17 @@
+# Local state, never publish
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+__pycache__/
+*.py[cod]
+.DS_Store
+.venv/
+research/**/*.json
+research/**/*.jsonl
