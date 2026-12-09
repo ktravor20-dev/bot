@@ -23,6 +23,7 @@ from demo_auto import DemoAuto
 from trade_monitor import TradeMonitor
 from protection import MAX_FREE_USDT_FRACTION, USDT_CENT
 from protected_close import ProtectedCloseError, protected_close
+from remainder import PREFIX as REMAINDER_PREFIX, RemainderError, prepare as preview_remainder, sell as sell_remainder
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
          "/style.css": ("style.css", "text/css"),
@@ -43,7 +44,7 @@ def text(value):
 
 
 def tone(reason):
-    if isinstance(reason, (CredentialError, UserError, ProtectedCloseError)):
+    if isinstance(reason, (CredentialError, UserError, ProtectedCloseError, RemainderError)):
         return str(reason)
     if isinstance(reason, DemoError):
         return friendly_exchange(reason.code)
@@ -105,25 +106,29 @@ def journal(db):
             known_fee = known_fee and lot[2]
             if lot[0] == 0:
                 lots[symbol].popleft()
-        if remaining:
+        combined=strategy.startswith(REMAINDER_PREFIX)
+        tracked_amount=consumed-remaining
+        if remaining and not combined:
             incomplete.add(symbol)
-        close_reason = close_reasons.get(ref)
+        tracked_share=tracked_amount/consumed if combined and consumed else Decimal(1)
+        close_reason = "Combined Demo sale" if combined else close_reasons.get(ref)
         if not close_reason:
             close_reason = "Manual close" if strategy.startswith(("manual-demo:","manual-demo-protected:")) else "Recorded sell"
         old = closed.setdefault(ref, dict(symbol=symbol, ref=ref, quantity=ZERO,
                                           proceeds=ZERO, pnl=ZERO, time=ts, reason=close_reason,
                                           gross_exit=ZERO, gross_entry=ZERO, basis_qty=ZERO,
-                                          missing_basis=False))
+                                          missing_basis=False, external_quantity=ZERO,position_closed=False))
+        old["external_quantity"] += qty*(1-tracked_share)
         old["quantity"] += qty
         old["proceeds"] += proceeds
         old["gross_exit"] += price * qty
         old["gross_entry"] += raw_cost
-        old["basis_qty"] += consumed
-        old["missing_basis"] |= bool(remaining)
-        old["position_closed"] = not remaining and not lots[symbol]
+        old["basis_qty"] += tracked_amount if combined else consumed
+        old["missing_basis"] |= bool(remaining and not combined)
+        old["position_closed"] |= bool(tracked_amount and not lots[symbol])
         old["time"] = max(ts, old["time"])
-        old["pnl"] = (old["pnl"] + proceeds - cost
-                      if old["pnl"] is not None and known_fee and not remaining else None)
+        old["pnl"] = (old["pnl"] + proceeds*tracked_share - cost
+                      if old["pnl"] is not None and known_fee and (not remaining or combined) else None)
     pending = {o["symbol"] for o in orders if o["status"] in NONTERMINAL}
     protection = {}
     for symbol, target, stop, qty, state, when, ref in db.execute(
@@ -170,7 +175,7 @@ def journal(db):
         gross_exit = x.pop("gross_exit")
         x["entry"] = text(gross_entry / basis_qty) if basis_qty and not missing_basis else None
         x["exit"] = text(gross_exit / x["quantity"]) if x["quantity"] else None
-        for name in ("pnl", "quantity", "proceeds"):
+        for name in ("pnl", "quantity", "proceeds", "external_quantity"):
             x[name] = text(x[name])
     events = timeline(db,orders,rows,closed_list)
     return dict(positions=positions, closed=closed_list[:100], realized=text(realized),
@@ -406,6 +411,39 @@ class Dashboard(BaseHTTPRequestHandler):
                         return self.out({"state":sync(db,ref,demo_credentials())})
                 except ProtectionError as exc:
                     raise UserError(str(exc)) from None
+            if self.path in {"/api/remainder-preview","/api/remainder-sell"}:
+                if data.get("symbol")!="BTCUSDT":
+                    raise UserError("This option is only for a BTC Spot Demo leftover.")
+                selling=self.path=="/api/remainder-sell"
+                if selling and (not self.server.manual_close or data.get("confirmed") is not True):
+                    raise UserError("Confirm the combined Demo sale before sending it.")
+                with CLOSE_LOCK, closing(init_db(DEFAULT_DB)) as db:
+                    if selling:
+                        rid=data.get("request_id")
+                        if not isinstance(rid,str) or len(rid)!=24 or any(c not in "0123456789abcdef" for c in rid):
+                            raise UserError("Invalid sale reference.")
+                        cref="dash-remainder-"+rid
+                        cid="TB_"+hashlib.sha256(cref.encode()).hexdigest()[:30]
+                        previous=db.execute("SELECT status FROM orders WHERE client_order_id=? AND symbol='BTCUSDT'",(cid,)).fetchone()
+                        if previous:
+                            return self.out({"status":previous[0],"reference":cref})
+                    pos=next((p for p in journal(db)["positions"] if p["symbol"]=="BTCUSDT"),None)
+                    if not pos or not pos["closable"] or pos.get("protected_close"):
+                        raise UserError("There is no unprotected BTC leftover ready for this sale.")
+                    try:
+                        creds=demo_credentials()
+                        if not selling:
+                            return self.out(preview_remainder("BTCUSDT",pos["quantity"],creds,market_sell_rules))
+                        return self.out(sell_remainder(db,"BTCUSDT",pos["quantity"],data.get("approved_qty"),
+                                                     rid,creds,market_sell_rules))
+                    except RemainderError as exc:
+                        return self.out({"error":str(exc)},409)
+                    except PUBLIC_ERRORS as exc:
+                        row=db.execute("SELECT status FROM orders WHERE client_order_id=?",(cid,)).fetchone() if selling else None
+                        if row and row[0]!="REJECTED":
+                            return self.out({"error":"Binance did not confirm the combined sell. Do not repeat it.",
+                                             "uncertain":True},503)
+                        return self.out({"error":"No combined sell was sent. "+tone(exc)},409)
             if self.path != "/api/close":
                 return self.out({"error": "Not found."}, 404)
             if not self.server.manual_close:

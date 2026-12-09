@@ -114,3 +114,5 @@ dl{margin:0}dl div,.setting{display:flex;justify-content:space-between;align-ite
 .feedback-message{margin:.3rem 0 0;overflow-wrap:anywhere}
 #dismiss-feedback{position:absolute;right:.55rem;top:.55rem;padding:.15rem .45rem}
 #event-feed td{white-space:normal;min-width:7rem}#event-feed td:nth-child(3){font-weight:700}#event-feed td:last-child{min-width:13rem}
+
+.remainder-account{margin-top:1rem}.remainder-link{color:var(--accent)}#remainder-dialog{color:inherit}#remainder-dialog::backdrop{background:#030810bf}

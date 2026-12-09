@@ -143,3 +143,10 @@ whether an action succeeded, failed, is waiting, or remains unconfirmed.
 
 While the local dashboard runs, it checks outstanding orders read-only even
 when automatic entries are off. Binance-side exits do not depend on this view.
+
+A BTC leftover below Binance's quantity minimum can be combined with BTC
+already free in the Spot Demo account. Positions previews the smallest
+combined sell against the Binance rules and shows how much additional BTC
+would be included. It never buys, deposits or transfers funds; the combined
+sell requires explicit confirmation of its maximum quantity. Any P&L shown
+for a combined exit is only for the Tradebot-tracked part.

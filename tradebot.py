@@ -109,7 +109,7 @@ def demo_get(path, query="", key=None):
     """Read exactly one allowlisted Binance Spot Demo endpoint."""
     if path not in ("/api/v3/ping", "/api/v3/time", "/api/v3/account",
                     "/api/v3/klines", "/api/v3/ticker/price", "/api/v3/exchangeInfo",
-                    "/api/v3/ticker/bookTicker"):
+                    "/api/v3/ticker/bookTicker", "/api/v3/avgPrice"):
         raise ValueError("Endpoint is not allowed")
     url = DEMO_ORIGIN + path + ("?" + query if query else "")
     headers = {"X-MBX-APIKEY": key} if key else {}

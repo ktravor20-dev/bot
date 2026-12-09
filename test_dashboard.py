@@ -210,3 +210,14 @@ class DashboardTests(unittest.TestCase):
         with self.assertRaisesRegex(d.UserError,r"Binance needs at least 0.00001"):
             d.close_quantity("BTCUSDT","0.00000970","0.002",info)
         self.assertEqual(Decimal(d.close_quantity("BTCUSDT","0.000017","0.002",info)),minimum)
+
+    def test_combined_sale_only_attributes_pnl_to_tracked_btc(self):
+        self.fill("buy","BUY","0.0000097","50000",tick=1)
+        self.fill("close","SELL","0.0001","51000",fee="0",tick=2,strategy="manual-demo-remainder:ref")
+        j=d.journal(self.db)
+        self.assertEqual(j["positions"],[])
+        close=j["closed"][0]
+        self.assertEqual(close["reason"],"Combined Demo sale")
+        self.assertEqual(Decimal(close["pnl"]),Decimal("0.0097"))
+        self.assertEqual(Decimal(close["external_quantity"]),Decimal("0.0000903"))
+        self.assertTrue(close["position_closed"])

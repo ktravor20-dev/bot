@@ -105,7 +105,7 @@ def market_order(symbol, side, usdt, reference):
             "newClientOrderId": client_id, "newOrderRespType": "FULL"}
 
 
-def reserve(db, params, reference):
+def reserve(db, params, reference, strategy=None):
     """Write the whole order intent before any POST; never reuse that request ID."""
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -117,7 +117,7 @@ def reserve(db, params, reference):
                 raise ValueError("Resolve the previous order for this pair before submitting another")
         signal = db.execute(
             "INSERT INTO signals(strategy,symbol,candle_close_ms,decision) VALUES (?,?,?,?)",
-            ("manual-demo:" + reference, params["symbol"], time.time_ns() // 1000000, params["side"]))
+            (strategy or "manual-demo:" + reference, params["symbol"], time.time_ns() // 1000000, params["side"]))
         db.execute(
             """INSERT INTO orders(client_order_id,signal_id,symbol,side,status,requested_quote)
                VALUES (?,?,?,?,?,?)""",
@@ -181,13 +181,13 @@ def save_order(db, cid, reply, trades=None):
     return db.execute("SELECT status FROM orders WHERE client_order_id=?", (cid,)).fetchone()[0]
 
 
-def submit(db, params, reference, credentials, send=None):
+def submit(db, params, reference, credentials, send=None, strategy=None):
     """Submit once; leave unknown outcomes pending for lookup, never retry a POST."""
     if params.get("side") != "SELL":
         raise ValueError("New Demo buys must have take-profit and stop-loss attached.")
     send = request_demo if send is None else send
     cid = params["newClientOrderId"]
-    reserve(db, params, reference)
+    reserve(db, params, reference, strategy)
     try:
         reply = send("POST", "/api/v3/order", params, credentials)
         return save_order(db, cid, reply)

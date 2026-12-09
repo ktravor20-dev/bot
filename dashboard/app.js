@@ -239,7 +239,15 @@ function positions() {
       !state.account||state.accountError?"Waiting for a fresh verified Binance Demo account connection.":
       !p.closable?"An active protection list or an unresolved order must be reviewed first.":"Open confirmation";
     if(button.disabled&&!state.busy) actions.append(element("p",button.title,"muted close-help"));
-    if(belowLot) button.textContent="Below sell minimum";
+    if(belowLot) {
+      button.textContent="Below sell minimum";
+      if(p.symbol==="BTCUSDT" && p.closable && !p.protected_close) {
+        const combine=element("button","Combine with available Demo BTC");
+        combine.disabled=state.busy || !state.journal.close_enabled;
+        combine.onclick=reviewRemainder;
+        controls.append(combine);
+      }
+    }
     button.onclick=()=>{
       state.closeSymbol=p.symbol;
       $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal";
@@ -300,7 +308,7 @@ function render() {
   table("order-history",["Pair","Side","Status","Requested USDT","Recorded (UTC)"],(j?.orders||[]).map(o=>[o.symbol,o.side,o.status,fmt(o.requested),o.created]),j?"No Tradebot orders yet.":"Journal unavailable.");
   table("closed-trades",["Closed","Pair","Entry","Exit","Net P&L","Close reason"],(j?.closed||[]).map(o=>[
     new Date(o.time).toLocaleString(),o.symbol,fmt(o.entry,8),fmt(o.exit,8),
-    [money(o.pnl),sign(o.pnl)],o.reason
+    [money(o.pnl),sign(o.pnl)],Number(o.external_quantity)>0?o.reason+" · P&L on Tradebot BTC only":o.reason
   ]),"No Tradebot trades have closed yet. Binance Demo exits will appear here after Tradebot records their fills.");
   table("balances",["Asset","Available","Locked"],(a?.assets||[]).map(x=>[x.asset,fmt(x.free,12),fmt(x.locked,12)]),a?"No nonzero balances.":"Demo balances unavailable.");
   const eventLabels={success:"Success",warning:"Needs attention",error:"Not completed",info:"Update"};
@@ -438,6 +446,48 @@ $("confirm-close").addEventListener("close",async()=>{
     note(err.message+(err.uncertain?" Reference: dash-close-"+id:""),err.uncertain?"warning":"error");
   }
   finally {
+    try{state.journal=await api("/api/journal");}catch(_err){}
+    state.busy=false;render();
+  }
+});
+let remainderQuote=null;
+function clearRemainder() {
+  remainderQuote=null;
+  $("remainder-dialog").returnValue="cancel";
+}
+async function reviewRemainder(){
+  if(state.busy) return;
+  state.busy=true;
+  note("Checking the smallest combined BTC sell…","pending");
+  render();
+  try{
+    const q=await api("/api/remainder-preview",{symbol:"BTCUSDT"});
+    remainderQuote=q;
+    $("remainder-info").textContent="Tradebot leftover: "+fmt(q.tracked,12)+" BTC. Add "+
+      fmt(q.extra,12)+" BTC from your free Demo balance. Total to sell: "+fmt(q.quantity,12)+
+      " BTC (about "+money(q.estimate_usdt)+")."+
+      (q.eligible?"":" You don’t have enough free BTC for this sale.");
+    $("remainder-send").disabled=!q.eligible;
+    $("remainder-dialog").returnValue="cancel";
+    $("toast").hidden=true;
+    $("remainder-dialog").showModal();
+  } catch(err){note(err.message,"error");}
+  finally{state.busy=false;render();}
+}
+$("remainder-dialog").addEventListener("close",async()=>{
+  const quote=remainderQuote, verdict=$("remainder-dialog").returnValue;
+  clearRemainder();
+  if(verdict!=="send"||!quote?.eligible){note("No BTC sale was sent.","info");return;}
+  state.busy=true;
+  note("Checking and sending the combined BTC Demo sell…","pending");
+  const id=Array.from(crypto.getRandomValues(new Uint8Array(12)),b=>b.toString(16).padStart(2,"0")).join("");
+  try {
+    const outcome=await api("/api/remainder-sell",{symbol:"BTCUSDT",confirmed:true,
+      approved_qty:quote.quantity,request_id:id});
+    const [severity,message]=sellFeedback(outcome.status);
+    note(message,severity);
+  } catch(err){note(err.message+(err.uncertain?" Reference: dash-remainder-"+id:""),err.uncertain?"warning":"error");}
+  finally{
     try{state.journal=await api("/api/journal");}catch(_err){}
     state.busy=false;render();
   }
