@@ -73,7 +73,7 @@ refreshes all legs. This release does not cancel protection for manual close:
 both exchange legs must be reconciled before a new action. The initial
 unprotected BTC smoke-test position is unchanged. Do not assume a bracket is
 active just because its entry was filled: check for **ACTIVE** or investigate
-the warning. Automatic strategy entries remain disabled.
+the warning. Automatic strategy entries start off and require the separate Settings opt-in.
 
 - [Official Binance Demo API documentation](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md)
 - `research/` holds historical experiments and tests, separate from deployment.
@@ -87,8 +87,8 @@ requires the local Origin and a per-run token for writes, and never returns
 credentials to the browser. Do not expose this local review server to the
 internet or deploy it unchanged to the VPS.
 
-The sidebar separates the candlestick market, positions, open orders and order
-history, closed trades, account, settings, and events. Market data is polled
+Each sidebar item has its own URL/page: Market, Positions, Orders, Closed Trades,
+Account, Settings, and Events. The navigation works with reloads and Back. Market data is polled
 from Binance Spot Demo. Positions/P&L reflect only SQLite fills, with FIFO
 cost basis; outside trades and transfers are not included. Unrealized figures
 use the latest displayed Demo price, not a guaranteed exit fill. Non-USDT/non-base
@@ -104,8 +104,21 @@ available coins, a pending submission, or a failed Binance test-order check
 will block the close. Dust can remain. Once written to the journal, uncertain
 submissions must be reconciled with `demo_orders.py order-status`, not resent.
 
-Automatic trading remains explicitly locked until a strategy and protection
-logic pass validation. Live selection is separate and disconnected by default. To opt in to a
+For local execution controls, start the dashboard with:
+
+```sh
+TRADEBOT_DEMO_ORDERS=1 .venv/bin/python dashboard_server.py --allow-demo-close --allow-demo-auto
+```
+
+Automatic execution starts **Off** every time the process restarts. It cannot
+turn on until a real virtual-fund Demo order has been reconciled with both exits
+active. The Settings switch then requires an explicit confirmation. The only
+strategy offered is an experimental 20-day closing-price breakout on ETHUSDT,
+limited to 15 virtual USDT per protected entry, one attempt per closed UTC
+candle, and no stacked positions. This is not a validated strategy. The worker
+pauses on unexpected errors; unresolved protection blocks new entries. Turning
+it off leaves existing exchange-side exits intact. It does not run after the
+local dashboard process stops. Live selection is separate and disconnected by default. To opt in to a
 read-only Live balance and open-order view, a user may privately create
 `.env.live` with mode 600 containing `BINANCE_LIVE_API_KEY` and
 `BINANCE_LIVE_API_SECRET` from a read-only Live Spot API key. Never give

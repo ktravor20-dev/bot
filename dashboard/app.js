@@ -1,6 +1,16 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const state = {mode:"demo", journal:null, account:null, quotes:{}, quoteTimes:{}, changes:{}, market:null, chartAt:0,
+const pages = {market:"Market",positions:"Positions",orders:"Orders",closed:"Closed trades",
+               account:"Account",settings:"Settings",events:"Events"};
+const currentPage = Object.hasOwn(pages,location.pathname.slice(1)) ? location.pathname.slice(1) : "market";
+const livePage = currentPage==="account" && new URLSearchParams(location.search).get("mode")==="live";
+for(const link of document.querySelectorAll("nav a")) {
+  if(link.pathname==="/"+currentPage) link.setAttribute("aria-current","page");
+}
+for(const page of document.querySelectorAll("[data-page]")) page.hidden=livePage||page.id!==currentPage;
+$("page-title").textContent=livePage?"Live account":pages[currentPage];
+document.title=(livePage?"Live account":pages[currentPage])+" · Tradebot";
+const state = {mode:livePage?"live":"demo", journal:null, account:null, quotes:{}, quoteTimes:{}, changes:{}, market:null, chartAt:0,
                busy:false, closeSymbol:null, closeIds:{}, feed:[], notice:null};
 const number = value => value === null || value === undefined || value === "" ? null : Number(value);
 const fmt = (value, places=2) => {
@@ -117,7 +127,10 @@ function positions() {
     const actions=element("div",undefined,"position-actions");
     const button=element("button","Close Demo position","danger");
     button.disabled=!p.closable || !state.journal.close_enabled || state.busy || !state.account || Boolean(state.accountError);
-    button.title=button.disabled?"Requires a connected Demo account, eligible position, and enabled manual close.":"Open confirmation";
+    button.title=!state.journal.close_enabled?"Manual closing was disabled when the dashboard started.":
+      !state.account||state.accountError?"Waiting for a fresh verified Binance Demo account connection.":
+      !p.closable?"An active protection list or an unresolved order must be reviewed first.":"Open confirmation";
+    if(button.disabled&&!state.busy) actions.append(element("p",button.title,"muted close-help"));
     button.onclick=()=>{state.closeSymbol=p.symbol; $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal"; $("confirm-close").showModal();};
     actions.append(button);
     if(p.protection_state) {
@@ -162,7 +175,10 @@ function render() {
   $("dot").className=a&&!state.accountError?"on":state.accountError?"off":"";
   status("auto-note",j?.auto_reason||"Loading settings…","muted");
   $("auto").setAttribute("aria-checked",String(j?.auto===true));
-  $("auto").disabled=!j;
+  $("auto").textContent=j?.auto===true ? "On" : "Off";
+  $("auto").classList.toggle("enabled",j?.auto===true);
+  $("auto").disabled=!j || (!j.auto && !j.auto_ready);
+  $("auto").title=j?.auto_reason||"";
   status("close-note",j?.close_enabled?"Manual Demo closes enabled for this run. Each sell asks for confirmation.":"Manual Demo closes are disabled for this run.","muted");
   positions(); protectionControls();
   table("open-orders",["Pair","Side","Type","Status","Price","Filled / amount"],(a?.open_orders||[]).map(o=>[o.symbol,o.side,o.type,o.status,fmt(o.price,8),fmt(o.executedQty,12)+" / "+fmt(o.origQty,12)]),a?"No open orders on Binance Spot Demo.":"Account order data unavailable.");
@@ -186,7 +202,7 @@ async function accountLoop() {
 }
 let marketGen=0;
 async function updateMarket() {
-  if(state.mode!=="demo") return;
+  if(state.mode!=="demo" || currentPage!=="market") return;
   const gen=++marketGen,pair=$("pair").value,interval=$("interval").value;
   try {
     const m=await api("/api/market?"+new URLSearchParams({symbol:pair,interval}));
@@ -200,7 +216,7 @@ async function updateMarket() {
   render();
 }
 async function quoteLoop() {
-  if(state.mode==="demo") {
+  if(state.mode==="demo" && ["market","positions","account","events"].includes(currentPage)) {
     try {const q=await api("/api/quotes"); updateQuotes(q); } catch(_err) {}
     render();
   }
@@ -231,15 +247,32 @@ async function loadLive() {
     if(state.mode==="live") status("live-note","Live account read failed: "+err.message,"warning");
   }
 }
+$("mode-select").value=state.mode;
 $("mode-select").addEventListener("change", event=>{
-  state.mode=event.target.value;
-  const d=state.mode==="demo"; $("demo").hidden=!d; $("live").hidden=d;
-  $("mode").textContent=d?"SPOT DEMO":"LIVE PREVIEW";
-  $("subtitle").textContent=d?"Binance Spot Demo · Virtual funds only":"Live account · Not connected";
-  if(d) {render(); updateMarket();} else {status("connection","Not connected");$("dot").className="off"; loadLive();}
+  location.assign(event.target.value==="live"?"/account?mode=live":"/account");
 });
+if(livePage) {
+  $("demo").hidden=true;
+  $("live").hidden=false;
+  $("mode").textContent="LIVE PREVIEW";
+  $("subtitle").textContent="Binance Live Spot · Read-only";
+  status("connection","Not connected");
+  $("dot").className="off";
+  loadLive();
+}
 $("auto").onclick=async()=>{
-  try {await api("/api/auto",{enabled:true});} catch(err){note(err.message);}
+  const enable=state.journal?.auto!==true;
+  const acknowledged=enable&&window.confirm(
+    "Start the experimental ETH Spot Demo strategy? Only virtual funds will be used. It can place one protected 15 USDT entry per daily breakout while this dashboard process runs."
+  );
+  if(enable&&!acknowledged) return;
+  $("auto").disabled=true;
+  try {
+    const reply=await api("/api/auto",{enabled:enable,acknowledged});
+    Object.assign(state.journal,reply);
+    note(reply.auto?"Automatic Demo entries are on.":"Automatic Demo entries are off. Existing exits stay in place.");
+  } catch(err){note(err.message);}
+  finally{render();}
 };
 $("confirm-close").addEventListener("close",async()=>{
   const dialog=$("confirm-close");
@@ -258,4 +291,4 @@ $("confirm-close").addEventListener("close",async()=>{
   }
 });
 $("confirm-close").addEventListener("cancel",()=>{$("confirm-close").returnValue="cancel";});
-render(); accountLoop(); quoteLoop(); chartLoop();
+if(!livePage){render(); accountLoop(); quoteLoop(); chartLoop();}

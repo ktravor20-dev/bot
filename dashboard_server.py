@@ -18,6 +18,7 @@ from demo_config import CredentialError, demo_credentials
 from demo_orders import DemoError, NONTERMINAL, PAIRS, request_demo, submit
 from tradebot import DEFAULT_DB, demo_get, init_db
 import live_preview
+from demo_auto import DemoAuto
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
          "/style.css": ("style.css", "text/css")}
@@ -25,7 +26,7 @@ STATIC = Path(__file__).with_name("dashboard")
 INTERVALS = {"1m", "5m", "15m", "1h", "4h", "1d"}
 ZERO = Decimal(0)
 CLOSE_LOCK = threading.Lock()
-AUTO_REASON = "No strategy has passed validation. Automatic Demo orders are locked."
+PAGES = {"/market", "/positions", "/orders", "/closed", "/account", "/settings", "/events"}
 PUBLIC_ERRORS = (DemoError, OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error)
 
 
@@ -263,14 +264,14 @@ class Dashboard(BaseHTTPRequestHandler):
             return self.out({"error": "Use the local dashboard URL."}, 403)
         route = urlsplit(self.path)
         try:
-            if route.path in FILES:
-                file, mime = FILES[route.path]
+            if route.path in FILES or route.path in PAGES:
+                file, mime = FILES.get(route.path, FILES["/"])
                 return self.out((STATIC / file).read_bytes(), kind=mime)
             if route.path == "/api/journal":
                 with closing(init_db(DEFAULT_DB)) as db:
-                    return self.out({**journal(db), "csrf": self.server.csrf, "auto": False,
-                                     "auto_reason": AUTO_REASON,
-                                     "close_enabled": self.server.manual_close})
+                    engine = getattr(self.server,"auto_engine",DemoAuto(False))
+                    return self.out({**journal(db), **engine.state(db),
+                                     "csrf": self.server.csrf, "close_enabled": self.server.manual_close})
             if route.path == "/api/live-account":
                 live = live_preview.snapshot()
                 if not live["configured"]:
@@ -303,11 +304,17 @@ class Dashboard(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise UserError("Invalid dashboard request.")
             if self.path == "/api/auto":
-                if data.get("enabled") is True:
-                    return self.out({"error": AUTO_REASON}, 409)
-                if data.get("enabled") is not False:
+                enabled = data.get("enabled")
+                if type(enabled) is not bool:
                     raise UserError("Invalid automatic trading setting.")
-                return self.out({"auto": False})
+                engine = getattr(self.server,"auto_engine",None)
+                if not engine:
+                    return self.out({"error":"This run has no Demo engine."},409) if enabled else self.out({"auto":False})
+                with closing(init_db(DEFAULT_DB)) as db:
+                    ok, reason = engine.set(db,enabled,data.get("acknowledged") is True)
+                    if not ok:
+                        return self.out({"error":reason},409)
+                    return self.out(engine.state(db))
             if self.path == "/api/protection-sync":
                 from protection import ProtectionError, sync
                 ref = data.get("ref")
@@ -335,18 +342,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--allow-demo-close", action="store_true")
+    parser.add_argument("--allow-demo-auto", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Port must be 1–65535.")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Dashboard) as server:
         server.address = "127.0.0.1:" + str(args.port)
         server.csrf = secrets.token_urlsafe()
-        server.manual_close = args.allow_demo_close and os.environ.get("TRADEBOT_DEMO_ORDERS") == "1"
+        demo_execution = os.environ.get("TRADEBOT_DEMO_ORDERS") == "1"
+        server.manual_close = args.allow_demo_close and demo_execution
+        server.auto_engine = DemoAuto(args.allow_demo_auto and demo_execution)
+        threading.Thread(target=server.auto_engine.loop,daemon=True).start()
         print("Tradebot Dashboard: http://" + server.address, flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.auto_engine.stop.set()
+            server.auto_engine.wake.set()
 
 
 if __name__ == "__main__":

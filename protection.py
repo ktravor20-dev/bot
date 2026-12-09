@@ -250,6 +250,9 @@ def classify(db,row):
             state = "ACTIVE"
     with db:
         db.execute("UPDATE protection_lists SET state=?,checked_at=CURRENT_TIMESTAMP WHERE ref=?",(state,ref))
+        if state=="ACTIVE" and not db.execute(
+                "SELECT 1 FROM events WHERE action='protection_verified' AND outcome=?", (ref,)).fetchone():
+            db.execute("INSERT INTO events(action,outcome) VALUES ('protection_verified',?)",(ref,))
     return state
 
 
