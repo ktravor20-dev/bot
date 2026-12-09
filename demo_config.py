@@ -25,7 +25,11 @@ def demo_credentials(path=None):
         if not all(supplied):
             raise CredentialError("Set both Demo environment variables or unset both to use .env")
         return tuple(_clean(value) for value in supplied)
-    path = ENV_FILE if path is None else path
+    return private_credentials(ENV_FILE if path is None else path, NAMES)
+
+
+def private_credentials(path, names):
+    """Read only the named variables from a private credentials file."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
@@ -51,10 +55,10 @@ def demo_credentials(path=None):
             continue
         name, equal, value = line.partition("=")
         name = name.strip()
-        if not equal or name not in NAMES or name in values:
+        if not equal or name not in names or name in values:
             raise CredentialError("Use only one KEY=VALUE line per Demo variable in .env")
         value = value.strip()
         values[name] = _clean(value) if value else ""
-    if any(not values.get(name) for name in NAMES):
+    if any(not values.get(name) for name in names):
         raise CredentialError("Demo credentials are not configured")
-    return tuple(values[name] for name in NAMES)
+    return tuple(values[name] for name in names)

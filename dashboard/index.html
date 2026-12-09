@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tradebot • Spot Dashboard</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body><div class="shell"><aside><strong class="brand">◈ Tradebot</strong>
+<nav aria-label="Dashboard sections"><a href="#market">Market</a><a href="#positions">Positions</a><a href="#orders">Orders</a><a href="#closed">Closed trades</a><a href="#account">Account</a><a href="#settings">Settings</a><a href="#events">Events</a></nav>
+<p class="muted">Local workspace</p></aside>
+<div><div class="statusbar"><span class="badge" id="mode">SPOT DEMO</span><span class="connection"><i id="dot"></i><span id="connection">Connecting…</span></span><label class="account-select">Account <select id="mode-select"><option value="demo">Demo</option><option value="live">Live</option></select></label></div>
+<main class="content"><header class="heading page-banner"><div><h1>Trading dashboard</h1><div class="muted" id="subtitle">Binance Spot Demo · Virtual funds only</div></div></header>
+<section class="panel empty" id="live" hidden><h2>Live Spot account</h2><p class="muted" id="live-note">No real-money API is configured. Demo balances and controls are hidden in this view.</p><div id="live-data" hidden><h3>Account balances</h3><div class="table-scroll" id="live-balances"></div><h3>Open exchange orders</h3><div class="table-scroll" id="live-orders"></div></div></section>
+<div id="demo">
+<div class="trading-layout" id="market">
+<section class="panel chart-panel" aria-labelledby="market-title">
+<div class="chart-header"><div class="chart-heading"><div><h2 id="market-title">Market</h2><span>Binance Spot Demo candles · timestamps in local time</span></div></div>
+<div class="chart-controls"><label>Pair <select id="pair" aria-label="Market pair"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option><option>ADAUSDT</option><option>XRPUSDT</option><option>BNBUSDT</option></select></label>
+<label>Interval <select id="interval"><option>1m</option><option>5m</option><option>15m</option><option>1h</option><option>4h</option><option>1d</option></select></label></div></div>
+<div class="chart-price"><strong id="price">—</strong> <span>USDT</span></div><p class="muted" id="market-note">Loading market data…</p>
+<svg id="plot" class="candle-plot" viewBox="0 0 850 320" role="img" aria-label="Candlestick chart"></svg></section>
+<section class="panel trading-summary" aria-label="Demo account summary"><h2>Account snapshot</h2><div><span>Available USDT</span><strong id="free">—</strong></div><div><span>Locked USDT</span><strong id="locked">—</strong></div><div><span>Tradebot realized P&amp;L</span><strong id="realized">—</strong></div><div><span>Tradebot unrealized P&amp;L (est.)</span><strong id="unrealized">—</strong></div></section>
+</div>
+<section id="positions"><div class="section-title"><h2>Open positions</h2><span>Tradebot positions only</span></div><div id="position-list" class="position-grid"></div></section>
+<section id="orders"><div class="section-title"><h2>Open exchange orders</h2><span>Includes orders placed outside Tradebot</span></div><div class="panel table-scroll" id="open-orders"></div>
+<div class="section-title"><h2>Order history</h2><span>Tradebot journal</span></div><div class="panel table-scroll" id="order-history"></div>
+</section><section id="closed"><div class="section-title"><h2>Closed trades</h2><span>Realized P&amp;L after known fees · FIFO</span></div><div class="panel table-scroll" id="closed-trades"></div></section>
+<section id="account"><div class="section-title"><h2>Account details</h2><span>Spot Demo balances</span></div><div class="panel table-scroll" id="balances"></div></section>
+<section id="settings" class="panel settings"><h2>Settings</h2><div class="setting"><div><strong>Automatic trading</strong><p id="auto-note">Checking…</p></div><button id="auto" class="switch" role="switch" aria-checked="false">Off</button></div><p class="muted" id="close-note"></p></section>
+<section id="events"><div class="section-title"><h2>Activity feed</h2><span>Market updates and Tradebot events</span></div><div class="panel table-scroll" id="event-feed"></div></section>
+</div></main></div></div>
+<dialog class="panel modal" id="confirm-close"><form method="dialog"><h2>Close Demo position?</h2><p id="confirm-detail"></p><p class="muted">This sends a market sell using virtual funds. Binance may leave an unsellable remainder.</p><div class="actions"><button value="cancel">Keep position</button><button id="sell-confirm" value="submit" class="danger">Confirm Demo close</button></div></form></dialog>
+<div id="toast" class="panel" role="status" hidden></div>
+</body></html>

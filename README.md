@@ -73,3 +73,36 @@ of live performance.
 - [Official Binance Demo API documentation](https://github.com/binance/binance-spot-api-docs/blob/master/demo-mode/general-info.md)
 - `research/` holds historical experiments and tests, separate from deployment.
   No historical strategy has been promoted to Demo order execution.
+
+## Local dashboard (Mac review)
+
+Run `.venv/bin/python dashboard_server.py` and open
+`http://127.0.0.1:8765` on the same Mac. The server listens only on loopback,
+requires the local Origin and a per-run token for writes, and never returns
+credentials to the browser. Do not expose this local review server to the
+internet or deploy it unchanged to the VPS.
+
+The sidebar separates the candlestick market, positions, open orders and order
+history, closed trades, account, settings, and events. Market data is polled
+from Binance Spot Demo. Positions/P&L reflect only SQLite fills, with FIFO
+cost basis; outside trades and transfers are not included. Unrealized figures
+use the latest displayed Demo price, not a guaranteed exit fill. Non-USDT/non-base
+fees and unavailable basis are marked unknown rather than silently discarded.
+There are no exchange-side protective stops on existing manual positions;
+take profit and stop loss correctly show **Not set**.
+
+For a local **manual Demo close** review, restart with
+`TRADEBOT_DEMO_ORDERS=1 .venv/bin/python dashboard_server.py --allow-demo-close`.
+The confirm button sells only the quantity derived from the Tradebot journal,
+rounded down to exchange limits. An external order for that pair, insufficient
+available coins, a pending submission, or a failed Binance test-order check
+will block the close. Dust can remain. Once written to the journal, uncertain
+submissions must be reconciled with `demo_orders.py order-status`, not resent.
+
+Automatic trading remains explicitly locked until a strategy and protection
+logic pass validation. Live selection is separate and disconnected by default. To opt in to a
+read-only Live balance and open-order view, a user may privately create
+`.env.live` with mode 600 containing `BINANCE_LIVE_API_KEY` and
+`BINANCE_LIVE_API_SECRET` from a read-only Live Spot API key. Never give
+that key trading or withdrawal permissions. Live positions, P&L, and
+order execution are not wired. Mac review only; no VPS setup.

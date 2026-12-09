@@ -1,0 +1,63 @@
+:root{font:16px/1.5 system-ui,sans-serif;color:#e8eff5;background:#0c1521;color-scheme:dark;--panel:#152235;--line:#2a3a50;--muted:#acbece;--accent:#87d8ce}
+*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button,select{cursor:pointer}
+button,input,select{border:1px solid var(--line);color:inherit;background:#101d2d;border-radius:8px;padding:.6rem .8rem}
+button:disabled{opacity:.5;cursor:not-allowed}button:not(:disabled):hover{border-color:var(--accent)}
+a{color:inherit;text-decoration:none}h1,h2,p{margin-top:0}h1{font-size:clamp(1.6rem,4vw,2.25rem);margin-bottom:0}h2{font-size:1.15rem}
+.shell{min-height:100vh;display:grid;grid-template-columns:230px minmax(0,1fr)}
+aside{display:flex;flex-direction:column;gap:1.7rem;background:#101d2d;padding:1.25rem 1rem;border-right:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:.7rem;color:var(--accent);font-size:1.2rem}
+nav{display:grid;gap:.4rem}nav a,aside button{display:flex;align-items:center;gap:.6rem;padding:.7rem;border-radius:8px}
+nav a[aria-current],nav a:hover{background:#223751;color:#fff}aside button{margin-top:auto;justify-content:center}
+.content{max-width:1380px;margin:auto;padding:clamp(1rem,4vw,2.5rem)}
+.statusbar,.heading,.actions{display:flex;align-items:center;gap:.85rem;flex-wrap:wrap}.heading{justify-content:space-between;margin-bottom:1.25rem}
+.statusbar{padding:1rem clamp(1rem,4vw,2.5rem);border-bottom:1px solid var(--line)}
+.connection{display:flex;align-items:center;gap:.35rem;color:var(--muted);font-size:.9rem}
+.connection i{width:.55rem;height:.55rem;border-radius:50%;background:#738398}.connection .on{background:#69d9a7}.connection .off{background:#fb8b96}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px}
+.empty,.account,.settings,.form,.modal{padding:1.25rem}
+.table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}td,th{padding:.85rem;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600}
+.account-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:1rem}
+dl{margin:0}dl div,.setting{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.8rem 0;border-bottom:1px solid var(--line)}dd{margin:0;font-weight:650}
+.setting p{margin:0;color:var(--muted)}.settings>p{margin:.9rem 0 0}.switch{min-width:5rem}.switch.enabled,.primary{color:#09211e;background:var(--accent);border-color:var(--accent)}
+.muted{color:var(--muted)}.positive{color:#79e0ae}.negative,.danger{color:#ff9aa6}.warning{color:#ffd48a}
+.shade,.login{min-height:100vh;display:grid;place-items:center;padding:1rem}.shade{position:fixed;inset:0;background:#030810bf;z-index:5}
+.modal,.form{width:min(100%,470px)}.actions{justify-content:flex-end}.form{display:grid;gap:1rem}.form label{display:grid;gap:.3rem}
+@media(max-width:720px){.shell{display:block}aside{gap:.7rem;border-right:0;border-bottom:1px solid var(--line)}nav{display:flex;overflow:auto;white-space:nowrap}aside button{margin:0;align-self:flex-end}}
+:root{--green:#75e5b3;--red:#ff879f;--blue:#92abf5}
+.trading-layout{display:grid;grid-template-columns:minmax(0,1fr) 245px;gap:1rem;align-items:start}
+.trading-main{min-width:0}.chart-panel{padding:1rem;overflow:hidden}.chart-header,.chart-controls,.chart-heading,.position header,.account-heading,.section-title{display:flex;justify-content:space-between;align-items:center;gap:.65rem}
+.chart-header{flex-wrap:wrap}.chart-heading svg{color:var(--accent)}.chart-heading h2,.position h3,.section-title h2{margin:0}.chart-heading span,.position header div span,.section-title span,.chart-price span,.equity>span,.trading-summary span,.position-pnl>span:first-child{color:var(--muted);font-size:.88rem}
+.chart-controls{flex-wrap:wrap}.timeframes{display:flex;gap:.3rem}.timeframes button{padding:.35rem .55rem}.timeframes [aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#213747}
+.chart-price{font-size:1.55rem;font-weight:750;margin:.75rem 0 .2rem}.candle-plot{width:100%;height:auto;display:block;min-height:170px}
+.candle-plot text{fill:var(--muted);font:12px system-ui,sans-serif}.chart-grid{stroke:var(--line);stroke-width:1}
+.candle-up{fill:var(--green);stroke:var(--green)}.candle-down{fill:var(--red);stroke:var(--red)}
+.chart-level line{stroke:currentColor;stroke-dasharray:5 4}.chart-level text{fill:currentColor}.chart-level.entry{color:var(--blue)}.chart-level.stop{color:var(--red)}.chart-level.target{color:var(--green)}
+.chart-empty{padding:2rem 0;color:var(--muted)}.trading-summary{padding:1rem}.trading-summary div{display:grid;gap:.2rem;padding:.8rem 0;border-top:1px solid var(--line)}.trading-summary div strong,.trading-summary .ticking-value{font-weight:750;font-size:1.15rem}
+.section-title{margin:1.4rem 0 .65rem}.position-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:.85rem}.position{padding:1rem;color:inherit;border-top:2px solid var(--line)}.position.positive{border-top-color:var(--green)}.position.negative{border-top-color:var(--red)}
+.badge{color:var(--accent);font-size:.78rem;font-weight:750;padding:.22rem .46rem;background:#20394a;border-radius:6px}.position-pnl{display:grid;gap:.1rem;padding:.7rem 0}.position-pnl .ticking-value{font-size:1.45rem;font-weight:750;justify-self:start}
+.position-values{display:grid;grid-template-columns:1fr 1fr;gap:.35rem .8rem}.position-values div{display:grid;gap:.12rem;padding:.45rem 0}.position-values dt{color:var(--muted);font-size:.86rem}.position-actions{padding-top:.85rem}
+.ticking-value{display:inline-block;border-radius:4px;font-variant-numeric:tabular-nums;transition:color .25s}.equity{display:grid;padding:.8rem 0}.equity .ticking-value{font-size:1.8rem;font-weight:750;justify-self:start}.account-heading h2{margin:.45rem 0 0}
+@media(max-width:1100px){.trading-layout{grid-template-columns:1fr}.trading-summary{display:grid;grid-template-columns:repeat(3,1fr);gap:.5rem}.trading-summary h2{grid-column:1/-1}}
+@media(max-width:500px){.chart-header{align-items:flex-start}.chart-controls{justify-content:flex-start}.candle-plot text{font-size:15px}.trading-summary{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.ticking-value{transition:none}}
+.login{background:radial-gradient(ellipse at 16% 30%,#193444 0,transparent 55%),#0b1420}
+.login-shell{width:min(100%,1000px);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);min-height:490px;overflow:hidden;box-shadow:0 24px 80px #0308128c}
+.login-art{position:relative;min-width:0;min-height:230px;background:#0e2334}
+.login-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:54% 44%}
+.login-art::after{position:absolute;inset:0;content:"";background:linear-gradient(90deg,transparent 70%,#152235a0)}
+.login-shell .form{align-self:center;justify-self:center;width:100%;padding:clamp(1.4rem,4vw,3rem)}.login-shell .form h1{margin:.35rem 0 .1rem}
+.page-banner{position:relative;isolation:isolate;overflow:hidden;min-height:112px;padding:1rem clamp(1rem,3vw,1.75rem);border:1px solid var(--line);border-radius:14px;background:#112033}
+.page-art{position:absolute;inset:0;z-index:-2;width:100%;height:100%;object-fit:cover;object-position:center 44%;opacity:.82}
+.page-banner::after{position:absolute;inset:0;z-index:-1;content:"";background:linear-gradient(90deg,#101c2c 3%,#101c2cef 29%,#101c2c62 71%,#101c2c46)}
+.banner-signals .page-art{object-position:center 32%}.banner-trades .page-art{object-position:center 58%}.banner-accounts .page-art{object-position:center 67%}.banner-settings .page-art{object-position:center 54%;opacity:.68}
+.page-banner select{background:#101d2df5}
+@media(max-width:650px){.login-shell{grid-template-columns:1fr;min-height:0}.login-art{min-height:180px}.login-art img{object-position:center 39%}.login-art::after{background:linear-gradient(180deg,transparent 65%,#152235bb)}.page-banner{min-height:88px}.page-banner::after{background:linear-gradient(90deg,#101c2cf5 12%,#101c2c8a 71%,#101c2c55)}}
+
+/* Tradebot additions to the Telegram dashboard stylesheet. */
+[hidden]{display:none!important}.account-select{margin-left:auto;display:flex;align-items:center;gap:.6rem}
+#market-note{font-size:.85rem;margin:0}.content>header{margin-bottom:1rem}
+#settings{margin-top:1.3rem}#events{margin-bottom:1.4rem}.position-values dd{overflow-wrap:anywhere}
+#confirm-close{color:inherit;margin:auto}#confirm-close::backdrop{background:#030810bf}
+#toast{position:fixed;bottom:1rem;right:1rem;padding:.85rem;max-width:min(30rem,90vw);z-index:10;color:var(--accent)}
+.candle-plot{min-height:0;aspect-ratio:850/320}section{scroll-margin-top:.8rem}.statusbar label{color:var(--muted)}.chart-controls label{display:flex;align-items:center;gap:.35rem}
+@media(max-width:500px){.account-select{margin-left:0}.chart-controls select{padding:.3rem}.chart-price{font-size:1.2rem}.candle-plot{min-height:145px}}

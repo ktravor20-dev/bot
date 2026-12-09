@@ -1,0 +1,330 @@
+"""Local-only dashboard for the Binance Spot Demo workspace."""
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from decimal import Decimal, ROUND_DOWN
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import threading
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from demo_config import CredentialError, demo_credentials
+from demo_orders import DemoError, NONTERMINAL, PAIRS, request_demo, submit
+from tradebot import DEFAULT_DB, demo_get, init_db
+import live_preview
+
+FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
+         "/style.css": ("style.css", "text/css")}
+STATIC = Path(__file__).with_name("dashboard")
+INTERVALS = {"1m", "5m", "15m", "1h", "4h", "1d"}
+ZERO = Decimal(0)
+CLOSE_LOCK = threading.Lock()
+AUTO_REASON = "No strategy has passed validation. Automatic Demo orders are locked."
+PUBLIC_ERRORS = (DemoError, OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error)
+
+
+def text(value):
+    return format(value, "f") if value is not None else None
+
+
+def tone(reason):
+    if isinstance(reason, (CredentialError, UserError)):
+        return str(reason)
+    if isinstance(reason, DemoError):
+        return str(reason)
+    return "The dashboard could not complete the request. Check the journal before retrying an order."
+
+
+class UserError(ValueError):
+    pass
+
+
+def journal(db):
+    """FIFO accounting using only Tradebot fills, not other Binance activity."""
+    order_rows = db.execute("""SELECT client_order_id,symbol,side,status,requested_quote,
+                        exchange_order_id,created_at FROM orders ORDER BY rowid DESC""").fetchall()
+    labels = ("ref", "symbol", "side", "status", "requested", "exchange_id", "created")
+    orders = [dict(zip(labels, row)) for row in order_rows]
+    rows = db.execute("""SELECT f.symbol,o.side,f.price,f.quantity,f.fee,f.fee_asset,
+                         f.executed_at_ms,o.client_order_id FROM fills f
+                         JOIN orders o USING(client_order_id)
+                         ORDER BY f.executed_at_ms,f.rowid""").fetchall()
+    # A filled order without a local fill is not usable cost-basis evidence.
+    filled_ids = {r[-1] for r in rows}
+    incomplete = {o["symbol"] for o in orders
+                  if o["status"] in {"FILLED", "PARTIALLY_FILLED"} and o["ref"] not in filled_ids}
+    for o in orders:
+        o["has_fills"] = o["ref"] in filled_ids
+    lots = defaultdict(deque)
+    closed = {}
+    for symbol, side, p, q, f, asset, ts, ref in rows:
+        price, qty, fee = map(Decimal, (p, q, f))
+        base = symbol[:-4]
+        known_fee = asset in (base, "USDT") or fee == 0
+        if side == "BUY":
+            held = qty - (fee if asset == base else ZERO)
+            if held <= 0:
+                incomplete.add(symbol)
+                continue
+            cost = price * qty + (fee if asset == "USDT" else ZERO)
+            lots[symbol].append([held, cost, known_fee])
+            continue
+        consumed = qty + (fee if asset == base else ZERO)
+        proceeds = price * qty - (fee if asset == "USDT" else ZERO)
+        remaining, cost = consumed, ZERO
+        while remaining and lots[symbol]:
+            lot = lots[symbol][0]
+            take = min(remaining, lot[0])
+            allocation = lot[1] * take / lot[0]
+            cost += allocation
+            lot[0] -= take
+            lot[1] -= allocation
+            remaining -= take
+            known_fee = known_fee and lot[2]
+            if lot[0] == 0:
+                lots[symbol].popleft()
+        if remaining:
+            incomplete.add(symbol)
+        old = closed.setdefault(ref, dict(symbol=symbol, ref=ref, quantity=ZERO,
+                                          proceeds=ZERO, pnl=ZERO, time=ts))
+        old["quantity"] += qty
+        old["proceeds"] += proceeds
+        old["time"] = max(ts, old["time"])
+        old["pnl"] = (old["pnl"] + proceeds - cost
+                      if old["pnl"] is not None and known_fee and not remaining else None)
+    pending = {o["symbol"] for o in orders if o["status"] in NONTERMINAL}
+    positions = []
+    for symbol, queue in sorted(lots.items()):
+        qty = sum((lot[0] for lot in queue), ZERO)
+        if qty <= 0:
+            continue
+        cost = sum((lot[1] for lot in queue), ZERO)
+        known = symbol not in incomplete and all(lot[2] for lot in queue)
+        positions.append(dict(symbol=symbol, quantity=text(qty), entry=text(cost / qty),
+                              cost=text(cost) if known else None, stop=None, target=None,
+                              closable=(symbol in PAIRS and symbol not in pending and symbol not in incomplete)))
+    closed_list = sorted(closed.values(), key=lambda x: x["time"], reverse=True)
+    realized = (None if incomplete or any(x["pnl"] is None for x in closed_list)
+                else sum((x["pnl"] for x in closed_list), ZERO))
+    for x in closed_list:
+        for name in ("pnl", "quantity", "proceeds"):
+            x[name] = text(x[name])
+    events = db.execute("SELECT occurred_at,action,outcome FROM events ORDER BY id DESC LIMIT 30").fetchall()
+    return dict(positions=positions, closed=closed_list[:100], realized=text(realized),
+                orders=orders[:100], events=events)
+
+
+def market(symbol, interval):
+    """Fetch the selected pair's real spot candles and current Demo ticker."""
+    if symbol not in PAIRS or interval not in INTERVALS:
+        raise UserError("Unsupported market or interval")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        history = pool.submit(demo_get, "/api/v3/klines", urlencode(
+            {"symbol": symbol, "interval": interval, "limit": 75}))
+        ticker = pool.submit(demo_get, "/api/v3/ticker/price", urlencode({"symbol": symbol}))
+        candles, quote = history.result(), ticker.result()
+    return {"symbol": symbol, "interval": interval,
+            "candles": [[int(c[0]), *[text(Decimal(v)) for v in c[1:5]]] for c in candles],
+            "price": text(Decimal(quote["price"])), "at": int(time.time()*1000)}
+
+
+def private_snapshot(creds):
+    """Return only dashboard fields; do not send the raw account response to the browser."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        balances = pool.submit(request_demo, "GET", "/api/v3/account", {"omitZeroBalances": "true"}, creds)
+        orders = pool.submit(request_demo, "GET", "/api/v3/openOrders", {}, creds)
+        account, open_orders = balances.result(), orders.result()
+    return account_fields(account, open_orders)
+
+
+def account_fields(account, open_orders):
+    if account.get("accountType") != "SPOT":
+        raise UserError("The configured account is not Spot.")
+    assets = [{"asset": b["asset"], "free": b["free"], "locked": b["locked"]}
+              for b in account["balances"] if Decimal(b["free"]) or Decimal(b["locked"])]
+    usdt = next((a for a in assets if a["asset"] == "USDT"), {"free": "0", "locked": "0"})
+    cols = ("symbol", "side", "type", "status", "price", "origQty", "executedQty")
+    return {"available": usdt["free"], "locked": usdt["locked"], "assets": assets,
+            "open_orders": [{k: o.get(k) for k in cols} for o in open_orders], "at": int(time.time()*1000)}
+
+
+def close_quantity(symbol, position_qty, available, exchange):
+    """Round an owned position down to both exchange lot filters."""
+    from fractions import Fraction
+    from math import lcm
+    info = next((x for x in exchange["symbols"] if x["symbol"] == symbol), {})
+    if (info.get("status") != "TRADING" or "MARKET" not in info.get("orderTypes", ())
+            or not info.get("isSpotTradingAllowed", False)):
+        raise UserError("This market does not currently allow Spot market orders.")
+    filters = [f for f in info["filters"] if f["filterType"] in {"LOT_SIZE", "MARKET_LOT_SIZE"}]
+    if not filters:
+        raise UserError("Binance did not return quantity filters.")
+    held = Decimal(position_qty)
+    if Decimal(available) < held:
+        raise UserError("Available coins are below this Tradebot position. No sell was sent.")
+    allowed = [Decimal(f["maxQty"]) for f in filters if Decimal(f["maxQty"]) > 0]
+    if allowed and held > min(allowed):
+        raise UserError("This position exceeds Binance's maximum market order size.")
+    steps = [Fraction(Decimal(f["stepSize"])) for f in filters if Decimal(f["stepSize"]) > 0]
+    if not steps:
+        raise UserError("Binance did not return a valid quantity step.")
+    # Decimal step sizes are rational; combine their integer units exactly.
+    denominator = lcm(*(s.denominator for s in steps))
+    units = lcm(*(int(s * denominator) for s in steps))
+    step = Decimal(units) / Decimal(denominator)
+    qty = (held / step).to_integral_value(rounding=ROUND_DOWN) * step
+    minimum = max(Decimal(f["minQty"]) for f in filters)
+    if qty <= 0 or qty < minimum:
+        raise UserError("The remaining position is below Binance's sellable quantity.")
+    return text(qty)
+
+
+def close_position(db, symbol, request_id, creds):
+    """Close only a tracked Demo long; never liquidate other account balances."""
+    if symbol not in PAIRS or not isinstance(request_id, str) or len(request_id) != 24:
+        raise UserError("Invalid close request.")
+    if any(c not in "0123456789abcdef" for c in request_id):
+        raise UserError("Invalid close reference.")
+    ref = "dash-close-" + request_id
+    cid = "TB_" + hashlib.sha256(ref.encode()).hexdigest()[:30]
+    with CLOSE_LOCK:
+        previous = db.execute("SELECT symbol,status FROM orders WHERE client_order_id=?", (cid,)).fetchone()
+        if previous:
+            if previous[0] != symbol:
+                raise UserError("Close reference already used.")
+            return {"status": previous[1], "reference": ref}
+        pos = next((p for p in journal(db)["positions"] if p["symbol"] == symbol), None)
+        if not pos or not pos["closable"]:
+            raise UserError("There is no eligible Tradebot position to close for this pair.")
+        open_orders = request_demo("GET", "/api/v3/openOrders", {"symbol": symbol}, creds)
+        if open_orders:
+            raise UserError("Binance has an open order for this pair. Review it before closing.")
+        account = request_demo("GET", "/api/v3/account", {"omitZeroBalances": "true"}, creds)
+        if account.get("accountType") != "SPOT":
+            raise UserError("The configured account is not Spot Demo.")
+        free = next((a["free"] for a in account["balances"] if a["asset"] == symbol[:-4]), "0")
+        quantity = close_quantity(symbol, pos["quantity"], free,
+                                  demo_get("/api/v3/exchangeInfo", urlencode({"symbol": symbol})))
+        price = Decimal(demo_get("/api/v3/ticker/price", urlencode({"symbol": symbol}))["price"])
+        from demo_orders import MAX_USDT
+        if Decimal(quantity) * price > MAX_USDT:
+            raise UserError("The estimated close value exceeds the 25 USDT Demo test cap.")
+        params = {"symbol": symbol, "side": "SELL", "type": "MARKET", "quantity": quantity,
+                  "newClientOrderId": cid, "newOrderRespType": "FULL"}
+        # Binance validates filters and account permissions without executing this test request.
+        request_demo("POST", "/api/v3/order/test", params, creds)
+        return {"status": submit(db, params, ref, creds), "reference": ref}
+
+
+class Dashboard(BaseHTTPRequestHandler):
+    """Serve the single-user application on loopback only."""
+    def log_message(self, *_):
+        pass
+
+    def valid_host(self):
+        return self.headers.get("Host") == self.server.address
+
+    def out(self, value, status=200, kind="application/json"):
+        if not isinstance(value, bytes):
+            value = json.dumps(value, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(value)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(value)
+
+    def do_GET(self):
+        if not self.valid_host():
+            return self.out({"error": "Use the local dashboard URL."}, 403)
+        route = urlsplit(self.path)
+        try:
+            if route.path in FILES:
+                file, mime = FILES[route.path]
+                return self.out((STATIC / file).read_bytes(), kind=mime)
+            if route.path == "/api/journal":
+                with closing(init_db(DEFAULT_DB)) as db:
+                    return self.out({**journal(db), "csrf": self.server.csrf, "auto": False,
+                                     "auto_reason": AUTO_REASON,
+                                     "close_enabled": self.server.manual_close})
+            if route.path == "/api/live-account":
+                live = live_preview.snapshot()
+                if not live["configured"]:
+                    return self.out(live)
+                return self.out({"configured": True, **account_fields(live["account"], live["orders"])})
+            if route.path == "/api/account":
+                return self.out(private_snapshot(demo_credentials()))
+            if route.path == "/api/quotes":
+                prices = demo_get("/api/v3/ticker/price", urlencode(
+                    {"symbols": json.dumps(sorted(PAIRS), separators=(",", ":"))}))
+                return self.out({q["symbol"]: text(Decimal(q["price"]))
+                                 for q in prices if q["symbol"] in PAIRS})
+            if route.path == "/api/market":
+                query = parse_qs(route.query)
+                return self.out(market(query.get("symbol", ["BTCUSDT"])[0], query.get("interval", ["1m"])[0]))
+            return self.out({"error": "Not found."}, 404)
+        except PUBLIC_ERRORS as exc:
+            return self.out({"error": tone(exc)}, 400 if isinstance(exc, UserError) else 503)
+
+    def do_POST(self):
+        if (not self.valid_host() or self.headers.get("Origin") != "http://" + self.server.address
+                or not secrets.compare_digest(self.headers.get("X-Tradebot-Token", ""), self.server.csrf)
+                or self.headers.get("Content-Type") != "application/json"):
+            return self.out({"error": "Request did not come from this dashboard."}, 403)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 1 <= size <= 1024:
+                return self.out({"error": "Invalid request size."}, 400)
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise UserError("Invalid dashboard request.")
+            if self.path == "/api/auto":
+                if data.get("enabled") is True:
+                    return self.out({"error": AUTO_REASON}, 409)
+                if data.get("enabled") is not False:
+                    raise UserError("Invalid automatic trading setting.")
+                return self.out({"auto": False})
+            if self.path != "/api/close":
+                return self.out({"error": "Not found."}, 404)
+            if not self.server.manual_close:
+                return self.out({"error": "Manual closing is disabled for this dashboard run."}, 409)
+            if not isinstance(data.get("symbol"), str):
+                raise UserError("Invalid pair.")
+            with closing(init_db(DEFAULT_DB)) as db:
+                return self.out(close_position(db, data["symbol"], data.get("request_id"), demo_credentials()))
+        except PUBLIC_ERRORS as exc:
+            return self.out({"error": tone(exc)}, 409 if isinstance(exc, UserError) else 503)
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--allow-demo-close", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("Port must be 1–65535.")
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Dashboard) as server:
+        server.address = "127.0.0.1:" + str(args.port)
+        server.csrf = secrets.token_urlsafe()
+        server.manual_close = args.allow_demo_close and os.environ.get("TRADEBOT_DEMO_ORDERS") == "1"
+        print("Tradebot Dashboard: http://" + server.address, flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

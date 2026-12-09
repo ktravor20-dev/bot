@@ -39,6 +39,7 @@ def request_demo(method, endpoint, params, credentials):
     if (method, endpoint) not in {
         ("POST", "/api/v3/order"), ("POST", "/api/v3/order/test"),
         ("GET", "/api/v3/order"), ("GET", "/api/v3/myTrades"),
+        ("GET", "/api/v3/account"), ("GET", "/api/v3/openOrders"),
     }:
         raise ValueError("Invalid Demo method or endpoint")
     key, secret = credentials
@@ -101,7 +102,7 @@ def reserve(db, params, reference):
             """INSERT INTO orders(client_order_id,signal_id,symbol,side,status,requested_quote)
                VALUES (?,?,?,?,?,?)""",
             (cid, signal.lastrowid, params["symbol"], params["side"],
-             "SUBMISSION_UNKNOWN", params["quoteOrderQty"]))
+             "SUBMISSION_UNKNOWN", params.get("quoteOrderQty")))
 
 
 def valid_id(value):
