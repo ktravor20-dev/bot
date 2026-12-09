@@ -136,14 +136,17 @@ def journal(db):
         known = symbol not in incomplete and all(lot[2] for lot in queue)
         bracket = protection.get(symbol)
         active = bracket is not None and bracket[3] == "ACTIVE"
+        last_known = active or (bracket is not None and bracket[3] == "CHECK_DELAYED" and bracket[4]
+                                and db.execute("SELECT 1 FROM events WHERE action='protection_verified' AND outcome=?",
+                                               (bracket[5],)).fetchone() is not None)
         positions.append(dict(symbol=symbol, quantity=text(qty), entry=text(entry_notional / qty),
                               entry_notional=text(entry_notional), cost=text(cost) if known else None,
                               closing=any(o["symbol"] == symbol and o["side"] == "SELL"
                                           and o["ref"] not in close_reasons and o["status"] in NONTERMINAL
                                           for o in orders),
-                              stop=bracket[1] if active else None, target=bracket[0] if active else None,
+                              stop=bracket[1] if last_known else None, target=bracket[0] if last_known else None,
                               protection_state=bracket[3] if bracket else None,
-                              protected_quantity=bracket[2] if active else None,
+                              protected_quantity=bracket[2] if last_known else None,
                               protection_checked=bracket[4] if bracket else None,
                               protection_ref=bracket[5] if bracket else None,
                               closable=(symbol in PAIRS and symbol not in pending and symbol not in incomplete

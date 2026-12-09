@@ -19,7 +19,7 @@ DEFAULT_STOP = "1.5"
 DEFAULT_TARGET = "3.0"
 MAX_FREE_USDT_FRACTION = Decimal("0.02")
 USDT_CENT = Decimal("0.01")
-PORTFOLIO_STATES = {"UNKNOWN", "ACCEPTED", "ENTRY_PENDING", "ACTIVE", "NEEDS_ATTENTION"}
+PORTFOLIO_STATES = {"UNKNOWN", "ACCEPTED", "ENTRY_PENDING", "ACTIVE", "NEEDS_ATTENTION", "CHECK_DELAYED"}
 
 
 class ProtectionError(ValueError):
@@ -320,19 +320,39 @@ def sync(db,ref,credentials,send=None):
                       FROM protection_lists WHERE ref=?""",(ref,)).fetchone()
     if not row:
         raise ProtectionError("Protection reference not found.")
-    if db.execute("SELECT state FROM protection_lists WHERE ref=?", (ref,)).fetchone()[0] == "REJECTED":
-        return "REJECTED"
-    response=send("GET","/api/v3/orderList",{"origClientOrderId":ids(ref)[0]},credentials)
-    save_link(db,ref,response)
+    state,exchange_id,tp,sl=db.execute(
+        "SELECT state,exchange_id,target_price,stop_price FROM protection_lists WHERE ref=?",(ref,)).fetchone()
+    if state == "REJECTED":
+        return state
     try:
+        proven=state in {"ACTIVE","CHECK_DELAYED"} and exchange_id is not None and db.execute(
+            "SELECT 1 FROM events WHERE action='protection_verified' AND outcome=?",(ref,)).fetchone()
+        if proven:
+            # Check both identified exits in one exchange read. If one is absent or
+            # different, reconcile every leg individually before drawing conclusions.
+            opens=send("GET","/api/v3/openOrders",{"symbol":row[1]},credentials)
+            known={o.get("clientOrderId"):o for o in opens if o.get("symbol")==row[1]}
+            def matches(cid,kind,field,expected):
+                o=known.get(cid,{})
+                return (o.get("side")=="SELL" and o.get("status")=="NEW" and o.get("type")==kind
+                        and str(o.get("orderListId"))==exchange_id
+                        and decimal(o.get(field))==decimal(expected)
+                        and decimal(o.get("origQty"))==decimal(row[5]))
+            if matches(row[3],"LIMIT_MAKER","price",tp) and matches(row[4],"STOP_LOSS","stopPrice",sl):
+                return classify(db,row)
+        response=send("GET","/api/v3/orderList",{"origClientOrderId":ids(ref)[0]},credentials)
+        save_link(db,ref,response)
         for cid in row[2:5]:
             reconcile(db,row[1],cid,credentials,send=send)
-    except (DemoError,ValueError,OSError,KeyError,TypeError):
+    except (DemoError,ValueError,OSError,KeyError,TypeError,AttributeError):
         with db:
-            changed=db.execute("""UPDATE protection_lists SET state='NEEDS_ATTENTION',checked_at=CURRENT_TIMESTAMP
-                               WHERE ref=? AND state<>'NEEDS_ATTENTION'""",(ref,))
+            # A failed read is not proof that an exit was removed. Preserve the
+            # last successful verification time, but hold automatic entries.
+            changed=db.execute("""UPDATE protection_lists SET state='CHECK_DELAYED'
+                               WHERE ref=? AND state IN ('ACTIVE','ACCEPTED','ENTRY_PENDING')""",(ref,))
             if changed.rowcount:
-                log_activity(db,"warning","Protection check incomplete","Binance did not confirm all linked order details.",
+                log_activity(db,"warning","Protection check delayed",
+                             "Binance did not return a complete update. Last confirmed exits are kept.",
                              symbol=row[1])
         raise
     return classify(db,row)

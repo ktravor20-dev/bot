@@ -10,7 +10,7 @@ from tradebot import DEFAULT_DB, init_db
 
 def pending_checks(db):
     lists=db.execute("""SELECT ref FROM protection_lists
-                        WHERE state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION')
+                        WHERE state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED')
                         ORDER BY rowid""").fetchall()
     orders=db.execute("""SELECT o.symbol,o.client_order_id FROM orders o
                          WHERE (o.status IN ('SUBMISSION_UNKNOWN','NEW','PENDING_NEW','PENDING_CANCEL','PARTIALLY_FILLED')
@@ -25,7 +25,7 @@ def pending_checks(db):
 def check(db, item, creds, send=request_demo):
     """Never allow the background status checker to submit or cancel an order."""
     def read(method, route, params, credentials):
-        if method!="GET" or route not in {"/api/v3/order","/api/v3/orderList","/api/v3/myTrades"}:
+        if method!="GET" or route not in {"/api/v3/order","/api/v3/orderList","/api/v3/myTrades","/api/v3/openOrders"}:
             raise ValueError("The trade monitor can only look up existing orders.")
         return send(method,route,params,credentials)
     if item[0]=="list":

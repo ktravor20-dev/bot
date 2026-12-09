@@ -57,7 +57,8 @@ function protectionFeedback(state) {
     NO_ENTRY:["info","The buy did not fill. No position was opened."],
     ENTRY_PENDING:["info","The buy has not filled yet, so the exits are not active."],
     REJECTED:["error","Binance refused this linked order. No position was opened."],
-    NEEDS_ATTENTION:["warning","Could not confirm both exits. Check this order in Binance Demo."]
+    NEEDS_ATTENTION:["warning","Binance did not confirm both exits. Check this order in Binance Demo."],
+    CHECK_DELAYED:["warning","Binance did not return a complete update. Last confirmed exits are shown."]
   })[state]||["warning","Binance has not confirmed all order details yet."];
 }
 function sellFeedback(state) {
@@ -187,12 +188,15 @@ function positions() {
     const card=element("article",undefined,"panel position "+sign(pnl));
     const top=element("header"), heading=element("div");
     heading.append(element("h3",p.symbol),element("span","SPOT · BUY"));
-    const badge=p.closing?"CLOSING":p.protection_state==="ACTIVE"?"PROTECTED":p.protection_state?"CHECK EXITS":"OPEN";
+    const badge=p.closing?"CLOSING":p.protection_state==="ACTIVE"?"PROTECTED":p.protection_state==="CHECK_DELAYED"?"CHECK DELAYED":p.protection_state?"CHECK EXITS":"OPEN";
     top.append(heading,element("span",badge,"badge"));
     const summary=element("div",undefined,"position-pnl");
     summary.append(element("span","Unrealized P&L (est.)"),element("strong",money(pnl),sign(pnl)));
     const basis=number(p.entry), stop=number(p.stop), target=number(p.target);
     const covered=number(p.protected_quantity);
+    const delayed=p.protection_state==="CHECK_DELAYED";
+    const notSet=p.protection_state?"Not confirmed":"Not set";
+    const staleLabel=delayed?"Last confirmed":"";
     const protectedAmount=covered!==null?Math.min(covered, Number(p.quantity)):null;
     const distance=basis>0 && stop!==null ? 100*(basis-stop)/basis : null;
     const stopResult=protectedAmount!==null&&basis>0&&stop!==null ? protectedAmount*(stop-basis) : null;
@@ -200,8 +204,8 @@ function positions() {
     const dl=element("dl",undefined,"position-values");
     for(const [key,value,cls,detail] of [
       ["Entry price",fmt(basis,8),""],["Current price",fmt(price,8),state.changes[p.symbol]],
-      ["Stop-loss",stop===null?"Not set":fmt(stop,8),"negative"],
-      ["Take-profit",target===null?"Not set":fmt(target,8),"positive"],
+      ["Stop-loss",stop===null?notSet:fmt(stop,8),"negative",stop!==null?staleLabel:""],
+      ["Take-profit",target===null?notSet:fmt(target,8),"positive",target!==null?staleLabel:""],
       ["Position size at entry",money(p.entry_notional),"",fmt(p.quantity,12)+" coins held"],
       ["Stop distance from entry",distance===null?"—":fmt(Math.abs(distance),2)+"% "+(distance>=0?"below":"above"),""],
       ["Estimated "+(stopResult!==null&&stopResult>0?"gain":"loss")+" at stop",money(stopResult),sign(stopResult),stopResult!==null?"Before fees and slippage":""],
@@ -235,7 +239,9 @@ function positions() {
     if(p.protection_state) {
       const description=p.protection_state==="ACTIVE"?
         "Both exits confirmed at last check · "+p.protection_checked+" UTC · "+fmt(p.protected_quantity,12)+" coins protected":
-        "Protection: "+p.protection_state.replaceAll("_"," ").toLowerCase()+" · "+p.protection_ref;
+        delayed ? ("Binance did not answer the latest check. "+
+          (p.stop===null?"Exit status is not yet confirmed.":"Showing the exits last confirmed at "+p.protection_checked+" UTC.")) :
+        "Binance did not confirm both exits. Check this position before changing its orders.";
       actions.append(element("p",description,p.protection_state==="ACTIVE"?"muted":"warning"));
     }
     card.append(top,summary,dl,actions); root.append(card);

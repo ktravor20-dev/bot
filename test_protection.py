@@ -139,3 +139,31 @@ class ProtectionTests(unittest.TestCase):
                         self.account("-1"),self.account("0")):
             with self.subTest(account=account), self.assertRaises(p.ProtectionError):
                 p.fresh_entry_budget("15",self.creds,Mock(return_value=account))
+
+    def test_timed_out_protection_check_keeps_levels_and_last_confirmed_time(self):
+        from dashboard_server import journal
+        p.reserve_list(self.db,self.params,self.ref,"15")
+        p.save_link(self.db,self.ref,self.reply())
+        with self.db:
+            self.db.execute("UPDATE orders SET status='FILLED' WHERE client_order_id=?",(self.b,))
+            self.db.execute("UPDATE orders SET status='NEW' WHERE client_order_id IN (?,?)",(self.t,self.s))
+            self.db.execute("INSERT INTO fills VALUES ('ETHUSDT','99',?,'3000','0.005','0.000005','ETH',100)",(self.b,))
+        row=self.db.execute("SELECT ref,symbol,entry_id,target_id,stop_id,quantity FROM protection_lists").fetchone()
+        self.assertEqual(p.classify(self.db,row),"ACTIVE")
+        checked=journal(self.db)["positions"][0]["protection_checked"]
+        send=Mock(side_effect=TimeoutError)
+        with self.assertRaises(TimeoutError):
+            p.sync(self.db,self.ref,self.creds,send)
+        pos=journal(self.db)["positions"][0]
+        self.assertEqual(pos["protection_state"],"CHECK_DELAYED")
+        self.assertEqual((pos["stop"],pos["target"]),("2955.00","3090.00"))
+        self.assertEqual(pos["protection_checked"],checked)
+        self.assertFalse(pos["closable"])
+        exits=[dict(clientOrderId=self.t,symbol="ETHUSDT",side="SELL",status="NEW",type="LIMIT_MAKER",
+                    orderListId=3,origQty=self.params["pendingQuantity"],price=self.params["pendingAbovePrice"]),
+               dict(clientOrderId=self.s,symbol="ETHUSDT",side="SELL",status="NEW",type="STOP_LOSS",
+                    orderListId=3,origQty=self.params["pendingQuantity"],stopPrice=self.params["pendingBelowStopPrice"])]
+        refreshed=Mock(return_value=exits)
+        self.assertEqual(p.sync(self.db,self.ref,self.creds,refreshed),"ACTIVE")
+        self.assertEqual(refreshed.call_args_list[0].args[:2],("GET","/api/v3/openOrders"))
+        self.assertEqual(refreshed.call_count,1)

@@ -29,7 +29,7 @@ def ready(db):
     if not proof:
         return False, WAIT
     uncertain = db.execute("""SELECT 1 FROM protection_lists
-                              WHERE state IN ('UNKNOWN','ACCEPTED','NEEDS_ATTENTION') LIMIT 1""").fetchone()
+                              WHERE state IN ('UNKNOWN','ACCEPTED','NEEDS_ATTENTION','CHECK_DELAYED') LIMIT 1""").fetchone()
     if uncertain:
         return False, "Resolve the order lists that still need a protection check."
     return True, DISCLAIMER
@@ -99,7 +99,7 @@ class DemoAuto:
         creds=demo_credentials if creds is None else creds
         # Read-only reconciliation of our recent automatic brackets before deciding again.
         refs = db.execute("""SELECT ref FROM protection_lists WHERE ref LIKE 'demo-auto-%'
-                             AND state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION')
+                             AND state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED')
                              ORDER BY rowid DESC LIMIT 1""").fetchall()
         for (ref,) in refs:
             refresh(db,ref,creds())
@@ -107,7 +107,7 @@ class DemoAuto:
             return
         # No simultaneous linked positions for the one-pair trial.
         if db.execute("""SELECT 1 FROM protection_lists WHERE symbol=? AND
-                         state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION') LIMIT 1""",
+                         state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED') LIMIT 1""",
                       (PAIR,)).fetchone():
             return
         clock=int(time.time()*1000) if now_ms is None else now_ms
