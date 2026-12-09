@@ -15,6 +15,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
+from demo_tls import demo_https_handler
 from tradebot import DEFAULT_DB, NoRedirect, demo_get, init_db
 
 DEMO_BASE = "https://demo-api.binance.com"
@@ -51,7 +52,7 @@ def request_demo(method, endpoint, params, credentials):
     request = Request(url, data=signed.encode() if method == "POST" else None,
                       headers=headers, method=method)
     try:
-        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=12) as response:
+        with build_opener(ProxyHandler({}), NoRedirect(), demo_https_handler()).open(request, timeout=12) as response:
             return json.load(response)
     except HTTPError as exc:
         code = None

@@ -7,10 +7,13 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import ssl
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
+
+from demo_tls import demo_https_handler
 
 DEMO_ORIGIN = "https://demo-api.binance.com"
 DEFAULT_DB = Path(__file__).resolve().parent / "data" / "tradebot.sqlite3"
@@ -90,7 +93,7 @@ def demo_get(path, query="", key=None):
         raise ValueError("Endpoint is not allowed")
     url = DEMO_ORIGIN + path + ("?" + query if query else "")
     headers = {"X-MBX-APIKEY": key} if key else {}
-    opener = build_opener(ProxyHandler({}), NoRedirect())
+    opener = build_opener(ProxyHandler({}), NoRedirect(), demo_https_handler())
     with opener.open(Request(url, headers=headers, method="GET"), timeout=8) as response:
         return json.load(response)
 
@@ -132,7 +135,11 @@ def main(argv=None):
             outcome = "ok"
         except HTTPError as exc:
             outcome = f"http_{exc.code}"
-        except (URLError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except URLError as exc:
+            outcome = ("tls_certificate_verification_failed"
+                       if isinstance(exc.reason, ssl.SSLCertVerificationError)
+                       else "connection_or_response_failed")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             outcome = ("missing_demo_credentials" if str(exc) == "Demo credentials are not configured"
                        else "connection_or_response_failed")
         with db:

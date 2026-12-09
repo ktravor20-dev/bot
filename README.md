@@ -6,9 +6,15 @@ repository.
 
 ## Run on a Mac or Linux
 
-Python 3.9+; no third-party packages are needed.
+Python 3.9+. Use the project's virtual environment so Python can load the
+pinned certifi CA bundle. All Demo API calls use HTTPS with TLS 1.2 or later
+and verify both the certificate chain and hostname. Do not disable certificate
+verification to work around a failed probe.
 
 ```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
 python3 tradebot.py init
 python3 tradebot.py status
 python3 -m unittest -v
