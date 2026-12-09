@@ -166,7 +166,11 @@ def prepare(symbol, usdt, ref, stop, target, credentials, public=None, send=None
          "computeCommissionRates":"true"}, credentials)
     fees = sum((decimal(test[k]["taker"]) for k in
                 ("standardCommissionForOrder","specialCommissionForOrder","taxCommissionForOrder")), Decimal(0))
-    return prices_and_qty(symbol, capped, ref, stop, target, info, ask, last, fees)
+    # Requote after signing the preflight. The FOK buy is a limit, never a market
+    # order; permit at most a small buffer over the latest ask without changing its budget.
+    fresh_ask = decimal(public("/api/v3/ticker/bookTicker", query)["askPrice"])
+    fresh_last = public("/api/v3/ticker/price", query)["price"]
+    return prices_and_qty(symbol,capped,ref,stop,target,info,fresh_ask*Decimal("1.0025"),fresh_last,fees)
 
 
 def reserve_list(db, params, ref, budget):
@@ -266,7 +270,13 @@ def submit_list(db, params, ref, budget, credentials, send=None):
         with db:
             order_change(db,ids(ref)[1],params["symbol"],"BUY","SUBMISSION_UNKNOWN")
         raise
-    save_link(db,ref,response)
+    try:
+        save_link(db,ref,response)
+    except (ProtectionError, ValueError, KeyError, TypeError, AttributeError):
+        # Some terminal acknowledgments omit complete leg identities. Look up the
+        # canonical list once by its fixed client ID; never send a second POST.
+        found=send("GET","/api/v3/orderList",{"origClientOrderId":ids(ref)[0]},credentials)
+        save_link(db,ref,found)
     return "ACCEPTED_UNVERIFIED"
 
 

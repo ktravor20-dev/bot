@@ -23,6 +23,8 @@ from trade_activity import order_change
 DEMO_BASE = "https://demo-api.binance.com"
 PAIRS = {"BTCUSDT", "ETHUSDT", "SOLUSDT", "ADAUSDT", "XRPUSDT", "BNBUSDT"}
 MAX_USDT = Decimal("25")
+# Demo round trips on the local test host can exceed the 5 s default.
+DEMO_RECV_WINDOW_MS = 15000
 STATES = {"NEW", "PENDING_NEW", "PENDING_CANCEL", "PARTIALLY_FILLED", "FILLED",
           "CANCELED", "REJECTED", "EXPIRED", "EXPIRED_IN_MATCH"}
 NONTERMINAL = {"SUBMISSION_UNKNOWN", "NEW", "PENDING_NEW", "PENDING_CANCEL", "PARTIALLY_FILLED"}
@@ -50,7 +52,7 @@ def request_demo(method, endpoint, params, credentials):
     timestamp = demo_get("/api/v3/time")["serverTime"]
     if type(timestamp) is not int or timestamp <= 0:
         raise ValueError("Invalid Demo time")
-    query = urlencode({**params, "timestamp": timestamp, "recvWindow": 5000})
+    query = urlencode({**params, "timestamp": timestamp, "recvWindow": DEMO_RECV_WINDOW_MS})
     sig = hmac.new(secret.encode(), query.encode(), hashlib.sha256).hexdigest()
     signed = query + "&signature=" + sig
     url = DEMO_BASE + endpoint + ("?" + signed if method == "GET" else "")

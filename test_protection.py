@@ -48,7 +48,7 @@ class ProtectionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone(),(0,))
 
     def test_preview_uses_only_binance_test_endpoint_for_fees(self):
-        public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"}])
+        public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"},{"askPrice":"3000"},{"price":"2999"}])
         commission={k:{"taker":".001" if k.startswith("standard") else "0"} for k in
                     ("standardCommissionForOrder","specialCommissionForOrder","taxCommissionForOrder")}
         send=Mock(side_effect=[self.account("500","30000"),commission])
@@ -65,6 +65,14 @@ class ProtectionTests(unittest.TestCase):
         return dict(symbol="ETHUSDT",listClientOrderId=self.list_id,orderListId=3,
                     orders=[{"symbol":"ETHUSDT","clientOrderId":cid,"orderId":idx}
                             for idx,cid in enumerate((self.b,self.t,self.s),10)])
+
+    def test_incomplete_write_ack_uses_lookup_without_posting_again(self):
+        send=Mock(side_effect=[[], {"accountType":"SPOT","canTrade":True,"balances":[{"asset":"USDT","free":"5000","locked":"0"}]}, {"orders":[]}, self.reply()])
+        self.assertEqual(p.submit_list(self.db,self.params,self.ref,"15",self.creds,send),
+                         "ACCEPTED_UNVERIFIED")
+        routes=[call.args[:2] for call in send.call_args_list]
+        self.assertEqual(sum(method=="POST" for method,path in routes),1)
+        self.assertEqual(routes[-1],("GET","/api/v3/orderList"))
 
     def test_timeout_records_in_intent_and_never_posts_twice(self):
         send=Mock(side_effect=[[],self.account(),TimeoutError(),[],self.account()])
@@ -104,7 +112,7 @@ class ProtectionTests(unittest.TestCase):
 
 
     def test_low_balance_non_viable_bracket_never_reaches_order_test_or_submit(self):
-        public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"}])
+        public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"},{"askPrice":"3000"},{"price":"2999"}])
         send=Mock(return_value=self.account("100"))
         with self.assertRaisesRegex(p.ProtectionError,"notional limits"):
             p.prepare("ETHUSDT","15",self.ref,"1.5","3",self.creds,public,send)
