@@ -21,6 +21,7 @@ from trade_activity import add as log_activity, friendly_exchange, timeline
 import live_preview
 from demo_auto import DemoAuto
 from trade_monitor import TradeMonitor
+from tail_access import accepted_origin, configure as configure_tail
 from protection import MAX_FREE_USDT_FRACTION, USDT_CENT
 from protected_close import ProtectedCloseError, protected_close
 from remainder import PREFIX as REMAINDER_PREFIX, RemainderError, prepare as preview_remainder, sell as sell_remainder
@@ -322,8 +323,9 @@ class Dashboard(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-    def valid_host(self):
-        return self.headers.get("Host") == self.server.address
+    def request_origin(self):
+        return accepted_origin(self.headers,self.client_address[0],self.server.address,
+                               getattr(self.server,"tail_access",None))
 
     def out(self, value, status=200, kind="application/json"):
         if not isinstance(value, bytes):
@@ -345,8 +347,8 @@ class Dashboard(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        if not self.valid_host():
-            return self.out({"error": "Use the local dashboard URL."}, 403)
+        if not self.request_origin():
+            return self.out({"error":"Use the local dashboard or connect with your allowed Tailscale account."},403)
         route = urlsplit(self.path)
         try:
             if route.path in FILES or route.path in PAGES:
@@ -382,7 +384,8 @@ class Dashboard(BaseHTTPRequestHandler):
             return self.out({"error": tone(exc)}, 400 if isinstance(exc, UserError) else 503)
 
     def do_POST(self):
-        if (not self.valid_host() or self.headers.get("Origin") != "http://" + self.server.address
+        origin=self.request_origin()
+        if (not origin or self.headers.get_all("Origin",[]) != [origin]
                 or not secrets.compare_digest(self.headers.get("X-Tradebot-Token", ""), self.server.csrf)
                 or self.headers.get("Content-Type") != "application/json"):
             return self.out({"error": "Request did not come from this dashboard."}, 403)
@@ -488,8 +491,14 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("Port must be 1–65535.")
+    try:
+        proxy_access=configure_tail(os.getenv("TRADEBOT_TAILSCALE_ORIGIN",""),
+                                    os.getenv("TRADEBOT_TAILSCALE_LOGIN",""))
+    except ValueError as exc:
+        parser.error(str(exc))
     with ThreadingHTTPServer(("127.0.0.1", args.port), Dashboard) as server:
         server.address = "127.0.0.1:" + str(args.port)
+        server.tail_access = proxy_access
         server.csrf = secrets.token_urlsafe()
         demo_execution = os.environ.get("TRADEBOT_DEMO_ORDERS") == "1"
         server.manual_close = args.allow_demo_close and demo_execution

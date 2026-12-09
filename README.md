@@ -200,3 +200,19 @@ an authenticated SSH tunnel. Do not expose it directly to the internet.
 Transfer the SQLite journal safely, not a database file from a running
 process; run only one executor per Demo account and disable the Mac copy
 before switching hosts. No VPS deployment is performed by these files.
+
+## Optional private Tailscale HTTPS dashboard
+
+Keep the app bound to loopback. In the systemd unit configuration set both
+`TRADEBOT_TAILSCALE_ORIGIN=https://<server>.<tailnet>.ts.net` (including
+a custom HTTPS port if used) and `TRADEBOT_TAILSCALE_LOGIN=<owner login>`.
+Do not commit actual user identifiers or credentials. Tailscale Serve is
+the trusted local reverse proxy. It strips incoming identity headers and
+asserts the signed-in user. Tradebot accepts only this user, the configured
+HTTPS origin, and the existing same-origin and CSRF requirements. Public
+Funnel requests are refused. Local SSH forwarding still works.
+
+Inspect `tailscale serve status` before switching a route. To replace only
+an existing root HTTPS proxy without deleting the old service or data, point
+that Serve route at Tradebot's loopback port after verifying the running
+checkout. Do not use `tailscale serve reset` or `tailscale funnel`.
