@@ -115,7 +115,12 @@ turn on until a real virtual-fund Demo order has been reconciled with both exits
 active. The Settings switch then requires an explicit confirmation. The only
 strategy offered is an experimental 20-day closing-price breakout on ETHUSDT,
 limited to 15 virtual USDT per protected entry, one attempt per closed UTC
-candle, and no stacked positions. This is not a validated strategy. The worker
+candle, and no stacked positions. This is not a validated strategy.
+Every protected buy, manual or automatic, is also limited to 2% of the
+available (not locked) Demo USDT balance and never exceeds its requested
+budget or 25 USDT. The automatic trial has a separate 15 USDT ceiling.
+Preview may size down; placement rechecks the balance before any entry and
+rejects a budget below Binance's order or protective-leg minimums. The worker
 pauses on unexpected errors; unresolved protection blocks new entries. Turning
 it off leaves existing exchange-side exits intact. It does not run after the
 local dashboard process stops. Live selection is separate and disconnected by default. To opt in to a

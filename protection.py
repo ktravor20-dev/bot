@@ -16,6 +16,8 @@ from tradebot import DEFAULT_DB, demo_get, init_db
 
 DEFAULT_STOP = "1.5"
 DEFAULT_TARGET = "3.0"
+MAX_FREE_USDT_FRACTION = Decimal("0.02")
+USDT_CENT = Decimal("0.01")
 PORTFOLIO_STATES = {"UNKNOWN", "ACCEPTED", "ENTRY_PENDING", "ACTIVE", "NEEDS_ATTENTION"}
 
 
@@ -124,6 +126,28 @@ def prices_and_qty(symbol, usdt, ref, stop, target, market_data, ask, last, fee)
                 newOrderRespType="RESULT")
 
 
+def fresh_entry_budget(requested, credentials, send):
+    """Cap an entry at 2% of free (not locked) Spot Demo USDT, rounded down."""
+    account = send("GET", "/api/v3/account", {"omitZeroBalances": "false"}, credentials)
+    if (not isinstance(account, dict) or account.get("accountType") != "SPOT"
+            or account.get("canTrade") is not True or not isinstance(account.get("balances"), list)):
+        raise ProtectionError("Could not verify a trading-enabled Spot Demo balance.")
+    balances = account["balances"]
+    if any(not isinstance(row, dict) for row in balances):
+        raise ProtectionError("Spot Demo returned an invalid balance list.")
+    rows = [row for row in balances if row.get("asset") == "USDT"]
+    if len(rows) != 1:
+        raise ProtectionError("Could not verify a unique available USDT balance.")
+    free = rows[0].get("free")
+    if not isinstance(free, str) or not re.fullmatch(r"[0-9]{1,24}(?:\.[0-9]{1,18})?", free):
+        raise ProtectionError("Spot Demo returned an invalid available USDT balance.")
+    amount = min(decimal(requested), MAX_USDT, decimal(free) * MAX_FREE_USDT_FRACTION)
+    budget = amount.quantize(USDT_CENT, rounding=ROUND_DOWN)
+    if budget <= 0:
+        raise ProtectionError("The 2% available-USDT allocation is too small for an entry.")
+    return budget
+
+
 def prepare(symbol, usdt, ref, stop, target, credentials, public=None, send=None):
     public = demo_get if public is None else public
     send = request_demo if send is None else send
@@ -133,14 +157,15 @@ def prepare(symbol, usdt, ref, stop, target, credentials, public=None, send=None
     info = next((s for s in response["symbols"] if s.get("symbol") == symbol), {})
     ask = public("/api/v3/ticker/bookTicker", query)["askPrice"]
     last = public("/api/v3/ticker/price", query)["price"]
-    draft = prices_and_qty(symbol, usdt, ref, stop, target, info, ask, last, "0")
+    capped = wire(fresh_entry_budget(usdt, credentials, send))
+    draft = prices_and_qty(symbol, capped, ref, stop, target, info, ask, last, "0")
     test = send("POST", "/api/v3/order/test",
         {"symbol":symbol,"side":"BUY","type":"LIMIT","timeInForce":"FOK",
          "quantity":draft["workingQuantity"],"price":draft["workingPrice"],
          "computeCommissionRates":"true"}, credentials)
     fees = sum((decimal(test[k]["taker"]) for k in
                 ("standardCommissionForOrder","specialCommissionForOrder","taxCommissionForOrder")), Decimal(0))
-    return prices_and_qty(symbol, usdt, ref, stop, target, info, ask, last, fees)
+    return prices_and_qty(symbol, capped, ref, stop, target, info, ask, last, fees)
 
 
 def reserve_list(db, params, ref, budget):
@@ -206,14 +231,18 @@ def submit_list(db, params, ref, budget, credentials, send=None):
     if (params["listClientOrderId"],params["workingClientOrderId"],params["pendingAboveClientOrderId"],
         params["pendingBelowClientOrderId"]) != ids(ref):
         raise ProtectionError("Invalid linked order identifiers.")
-    if not 0 < decimal(params["workingPrice"])*decimal(params["workingQuantity"]) <= decimal(budget) <= MAX_USDT:
-        raise ProtectionError("Entry exceeds the Demo order cap.")
+    max_entry_value = decimal(params["workingPrice"]) * decimal(params["workingQuantity"])
+    if not 0 < max_entry_value <= decimal(budget) <= MAX_USDT:
+        raise ProtectionError("Entry exceeds the requested Demo order budget.")
     if not (0 < decimal(params["pendingBelowStopPrice"]) < decimal(params["workingPrice"])
              < decimal(params["pendingAbovePrice"]) and
              0 < decimal(params["pendingQuantity"]) <= decimal(params["workingQuantity"])):
         raise ProtectionError("Both protective legs must be valid.")
     if send("GET","/api/v3/openOrders",{"symbol":params["symbol"]},credentials):
         raise ProtectionError("Binance already has an order for this pair.")
+    # Recheck against the current exchange balance, not the earlier preview or dashboard snapshot.
+    if max_entry_value > fresh_entry_budget(budget, credentials, send):
+        raise ProtectionError("Available USDT changed; entry exceeds the 2% cap. Preview it again.")
     reserve_list(db,params,ref,budget)
     try:
         response = send("POST","/api/v3/orderList/otoco",params,credentials)
@@ -300,7 +329,9 @@ def main(argv=None):
             return 0
         plan=prepare(args.symbol,args.usdt,args.ref,args.stop_pct,args.target_pct,credentials)
         if args.action=="preview":
-            print(json.dumps({"state":"PREVIEW_ONLY",**plan}))
+            notional = decimal(plan["workingPrice"]) * decimal(plan["workingQuantity"])
+            print(json.dumps({"state":"PREVIEW_ONLY","requestedUSDT":args.usdt,
+                              "maximumEntryNotionalUSDT":wire(notional),**plan}))
             return 0
         with closing(init_db(DEFAULT_DB)) as db:
             state=submit_list(db,plan,args.ref,args.usdt,credentials)

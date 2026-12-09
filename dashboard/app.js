@@ -10,6 +10,18 @@ for(const link of document.querySelectorAll("nav a")) {
 for(const page of document.querySelectorAll("[data-page]")) page.hidden=livePage||page.id!==currentPage;
 $("page-title").textContent=livePage?"Live account":pages[currentPage];
 document.title=(livePage?"Live account":pages[currentPage])+" · Tradebot";
+const chartPage=["market","positions"].includes(currentPage);
+document.body.classList.toggle("reference",["positions","closed"].includes(currentPage));
+if(currentPage==="positions") {
+  const container=$("position-market"), chart=document.querySelector("#market .chart-panel");
+  chart.id="position-chart";
+  const overview=document.createElement("section");
+  overview.className="panel trading-summary position-overview";
+  overview.setAttribute("aria-label","Positions overview");
+  // All markup below is a constant; account and market values use textContent.
+  overview.innerHTML='<h2>Positions overview</h2><div><span>Tracked positions</span><strong id="chart-count">—</strong></div><div><span>Market data</span><strong>Binance Spot Demo</strong><span>Updates every few seconds</span></div>';
+  container.append(chart,overview);
+}
 const state = {mode:livePage?"live":"demo", journal:null, account:null, quotes:{}, quoteTimes:{}, changes:{}, market:null, chartAt:0,
                busy:false, closeSymbol:null, closeIds:{}, feed:[], notice:null};
 const number = value => value === null || value === undefined || value === "" ? null : Number(value);
@@ -24,6 +36,7 @@ function element(tag, val, cls) {
   if(cls) node.className=cls;
   return node;
 }
+function money(value) {return number(value)===null ? "—" : fmt(value)+" USDT";}
 function status(id, val, cls="") { $(id).textContent=val; $(id).className=cls; }
 function note(message) {
   const box=$("toast"); box.textContent=message; box.hidden=false;
@@ -46,10 +59,16 @@ async function api(path, data) {
 function table(id, headers, rows, empty) {
   const root=$(id);
   root.replaceChildren();
-  if(!rows.length) {root.append(element("p",empty,"empty muted")); return;}
+  if(!rows.length && id!=="closed-trades") {root.append(element("p",empty,"empty muted")); return;}
   const t=element("table"), head=element("thead"), hr=element("tr"), body=element("tbody");
   for(const label of headers){ const cell=element("th",label); cell.scope="col"; hr.append(cell); }
   head.append(hr);
+  if(!rows.length) {
+    const tr=element("tr"),cell=element("td",empty,"empty muted");
+    cell.colSpan=headers.length;
+    cell.classList.add("table-empty");
+    tr.append(cell);body.append(tr);
+  }
   for(const row of rows) {
     const tr=element("tr");
     for(const item of row) {
@@ -89,6 +108,15 @@ function plot() {
     if(i%Math.ceil(data.length/5)===0)
       root.append(svg("text",{x,y:305},$("interval").value==="1d"?new Date(time).toLocaleDateString():new Date(time).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})));
   });
+  const pos=state.journal?.positions?.find(p=>p.symbol===state.market?.symbol);
+  if(pos) for(const [key,label] of [["entry","Entry"],["target","TP"],["stop","SL"]]) {
+    const level=number(pos[key]);
+    if(level===null||level<min||level>max) continue;
+    const group=svg("g",{class:"chart-level "+key});
+    group.append(svg("line",{x1:left,y1:y(level),x2:right,y2:y(level)}),
+                 svg("text",{x:right-34,y:y(level)-4},label));
+    root.append(group);
+  }
 }
 function updateQuotes(quotes) {
   for(const [symbol, raw] of Object.entries(quotes)) {
@@ -110,21 +138,55 @@ function positions() {
   const root=$("position-list");
   root.replaceChildren();
   const list=state.journal?.positions||[];
+  if(currentPage==="positions") {
+    status("tracked-count",state.journal?list.length+" tracked · Spot Demo":"Tradebot positions only");
+    status("chart-count",state.journal?String(list.length):"—");
+  }
   if(!list.length) root.append(element("p",state.journal?"No Tradebot positions in the journal.":"Loading Tradebot positions…","panel empty muted"));
   let total=0, canMark=Boolean(state.journal);
   for(const p of list) {
     const price=marked(p.symbol), pnl=price!==undefined && p.cost!==null ? price*Number(p.quantity)-Number(p.cost) : null;
     if(pnl===null) canMark=false; else total+=pnl;
     const card=element("article",undefined,"panel position "+sign(pnl));
-    const top=element("header"); top.append(element("h3",p.symbol),element("span","SPOT DEMO","badge"));
+    const top=element("header"), heading=element("div");
+    heading.append(element("h3",p.symbol),element("span","SPOT · BUY"));
+    const badge=p.closing?"CLOSING":p.protection_state==="ACTIVE"?"PROTECTED":p.protection_state?"CHECK EXITS":"OPEN";
+    top.append(heading,element("span",badge,"badge"));
+    const summary=element("div",undefined,"position-pnl");
+    summary.append(element("span","Unrealized P&L (est.)"),element("strong",money(pnl),sign(pnl)));
+    const basis=number(p.entry), stop=number(p.stop), target=number(p.target);
+    const covered=number(p.protected_quantity);
+    const protectedAmount=covered!==null?Math.min(covered, Number(p.quantity)):null;
+    const distance=basis>0 && stop!==null ? 100*(basis-stop)/basis : null;
+    const stopResult=protectedAmount!==null&&basis>0&&stop!==null ? protectedAmount*(stop-basis) : null;
+    const targetResult=protectedAmount!==null&&basis>0&&target!==null ? protectedAmount*(target-basis) : null;
     const dl=element("dl",undefined,"position-values");
-    for(const [key,value,cls] of [
-      ["Entry price",fmt(p.entry,8),""],["Current price",fmt(price,8),state.changes[p.symbol]],
-      ["Take profit",p.target===null?"Not set":fmt(p.target,8),"positive"],
-      ["Stop loss",p.stop===null?"Not set":fmt(p.stop,8),"negative"],
-      ["Quantity",fmt(p.quantity,12),""],["Unrealized P&L (est.)",fmt(pnl),sign(pnl)]
-    ]) { const group=element("div"); group.append(element("dt",key),element("dd",value,cls)); dl.append(group); }
+    for(const [key,value,cls,detail] of [
+      ["Entry price",fmt(basis,8),""],["Current price",fmt(price,8),state.changes[p.symbol]],
+      ["Stop-loss",stop===null?"Not set":fmt(stop,8),"negative"],
+      ["Take-profit",target===null?"Not set":fmt(target,8),"positive"],
+      ["Position size at entry",money(p.entry_notional),"",fmt(p.quantity,12)+" coins held"],
+      ["Stop distance from entry",distance===null?"—":fmt(Math.abs(distance),2)+"% "+(distance>=0?"below":"above"),""],
+      ["Estimated "+(stopResult!==null&&stopResult>0?"gain":"loss")+" at stop",money(stopResult),sign(stopResult),stopResult!==null?"Before fees and slippage":""],
+      ["Estimated "+(targetResult!==null&&targetResult<0?"loss":"profit")+" at target",money(targetResult),sign(targetResult),targetResult!==null?"Before fees and slippage":""]
+    ]) {
+      const group=element("div"), valueNode=element("dd",value,cls);
+      group.append(element("dt",key),valueNode);
+      if(detail) group.append(element("span",detail,"metric-note"));
+      dl.append(group);
+    }
     const actions=element("div",undefined,"position-actions");
+    const controls=element("div",undefined,"actions");
+    const chartLink=element("a","View chart");
+    chartLink.href="/positions?pair="+encodeURIComponent(p.symbol)+"#position-chart";
+    if(currentPage==="positions") chartLink.onclick=event=>{
+      event.preventDefault();
+      $("pair").value=p.symbol;
+      state.market=null;plot();updateMarket();
+      history.replaceState(null,"",chartLink.href);
+      $("position-chart").scrollIntoView({block:"start"});
+    };
+    controls.append(chartLink);
     const button=element("button","Close Demo position","danger");
     button.disabled=!p.closable || !state.journal.close_enabled || state.busy || !state.account || Boolean(state.accountError);
     button.title=!state.journal.close_enabled?"Manual closing was disabled when the dashboard started.":
@@ -132,14 +194,14 @@ function positions() {
       !p.closable?"An active protection list or an unresolved order must be reviewed first.":"Open confirmation";
     if(button.disabled&&!state.busy) actions.append(element("p",button.title,"muted close-help"));
     button.onclick=()=>{state.closeSymbol=p.symbol; $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal"; $("confirm-close").showModal();};
-    actions.append(button);
+    controls.append(button); actions.append(controls);
     if(p.protection_state) {
       const description=p.protection_state==="ACTIVE"?
         "Both exits confirmed at last check · "+p.protection_checked+" UTC · "+fmt(p.protected_quantity,12)+" coins protected":
         "Protection: "+p.protection_state.replaceAll("_"," ").toLowerCase()+" · "+p.protection_ref;
       actions.append(element("p",description,p.protection_state==="ACTIVE"?"muted":"warning"));
     }
-    card.append(top,dl,actions); root.append(card);
+    card.append(top,summary,dl,actions); root.append(card);
   }
   status("unrealized",fmt(canMark?total:null),canMark?sign(total):"");
 }
@@ -174,6 +236,7 @@ function render() {
   status("connection",a?(state.accountError?"Demo account data is stale":"Demo account connected"):state.accountError||"Connecting…");
   $("dot").className=a&&!state.accountError?"on":state.accountError?"off":"";
   status("auto-note",j?.auto_reason||"Loading settings…","muted");
+  status("allocation-cap",a&&!state.accountError&&a.entry_cap!==null ? "Up to "+money(a.entry_cap) : "—");
   $("auto").setAttribute("aria-checked",String(j?.auto===true));
   $("auto").textContent=j?.auto===true ? "On" : "Off";
   $("auto").classList.toggle("enabled",j?.auto===true);
@@ -183,7 +246,10 @@ function render() {
   positions(); protectionControls();
   table("open-orders",["Pair","Side","Type","Status","Price","Filled / amount"],(a?.open_orders||[]).map(o=>[o.symbol,o.side,o.type,o.status,fmt(o.price,8),fmt(o.executedQty,12)+" / "+fmt(o.origQty,12)]),a?"No open orders on Binance Spot Demo.":"Account order data unavailable.");
   table("order-history",["Pair","Side","Status","Requested USDT","Recorded (UTC)"],(j?.orders||[]).map(o=>[o.symbol,o.side,o.status,fmt(o.requested),o.created]),j?"No Tradebot orders yet.":"Journal unavailable.");
-  table("closed-trades",["Pair","Quantity sold","Proceeds USDT","Realized P&L USDT","Time"],(j?.closed||[]).map(o=>[o.symbol,fmt(o.quantity,12),fmt(o.proceeds),[fmt(o.pnl),sign(o.pnl)],new Date(o.time).toLocaleString()]),"No Tradebot sales recorded yet.");
+  table("closed-trades",["Closed","Pair","Entry","Exit","Net P&L","Close reason"],(j?.closed||[]).map(o=>[
+    new Date(o.time).toLocaleString(),o.symbol,fmt(o.entry,8),fmt(o.exit,8),
+    [money(o.pnl),sign(o.pnl)],o.reason
+  ]),"No Tradebot trades have closed yet. Binance Demo exits will appear here after Tradebot records their fills.");
   table("balances",["Asset","Available","Locked"],(a?.assets||[]).map(x=>[x.asset,fmt(x.free,12),fmt(x.locked,12)]),a?"No nonzero balances.":"Demo balances unavailable.");
   table("event-feed",["Time","Event","Result"],[...state.feed.map(([t,s,v,c])=>[t,s+" price",[v,c]]),
     ...(j?.orders||[]).slice(0,8).map(o=>[o.created,o.symbol+" "+o.side,o.status]),
@@ -193,7 +259,7 @@ function render() {
 async function accountLoop() {
   if(state.mode==="demo") {
     const [j,a]=await Promise.allSettled([api("/api/journal"),api("/api/account")]);
-    if(j.status==="fulfilled") state.journal=j.value;
+    if(j.status==="fulfilled") {state.journal=j.value;if(chartPage&&state.market) plot();}
     if(a.status==="fulfilled") state.account=a.value;
     state.accountError=a.status==="rejected"?a.reason.message:null;
     render();
@@ -202,7 +268,7 @@ async function accountLoop() {
 }
 let marketGen=0;
 async function updateMarket() {
-  if(state.mode!=="demo" || currentPage!=="market") return;
+  if(state.mode!=="demo" || !chartPage) return;
   const gen=++marketGen,pair=$("pair").value,interval=$("interval").value;
   try {
     const m=await api("/api/market?"+new URLSearchParams({symbol:pair,interval}));
@@ -223,6 +289,8 @@ async function quoteLoop() {
   setTimeout(quoteLoop,4500);
 }
 async function chartLoop() {await updateMarket(); setTimeout(chartLoop,12500);}
+const initialPair=new URLSearchParams(location.search).get("pair");
+if([...$("pair").options].some(o=>o.value===initialPair)) $("pair").value=initialPair;
 for(const id of ["pair","interval"]) $(id).addEventListener("change",()=>{
   state.market=null; plot(); status("market-note","Loading candles…","muted"); render(); updateMarket();
 });

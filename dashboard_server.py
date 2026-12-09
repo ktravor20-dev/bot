@@ -15,13 +15,16 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from demo_config import CredentialError, demo_credentials
-from demo_orders import DemoError, NONTERMINAL, PAIRS, request_demo, submit
+from demo_orders import DemoError, MAX_USDT, NONTERMINAL, PAIRS, request_demo, submit
 from tradebot import DEFAULT_DB, demo_get, init_db
 import live_preview
 from demo_auto import DemoAuto
+from protection import MAX_FREE_USDT_FRACTION, USDT_CENT
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
-         "/style.css": ("style.css", "text/css")}
+         "/style.css": ("style.css", "text/css"),
+         "/market-panorama.jpg": ("market-panorama.jpg", "image/jpeg"),
+         "/trading-robot.jpg": ("trading-robot.jpg", "image/jpeg")}
 STATIC = Path(__file__).with_name("dashboard")
 INTERVALS = {"1m", "5m", "15m", "1h", "4h", "1d"}
 ZERO = Decimal(0)
@@ -53,18 +56,22 @@ def journal(db):
     labels = ("ref", "symbol", "side", "status", "requested", "exchange_id", "created")
     orders = [dict(zip(labels, row)) for row in order_rows]
     rows = db.execute("""SELECT f.symbol,o.side,f.price,f.quantity,f.fee,f.fee_asset,
-                         f.executed_at_ms,o.client_order_id FROM fills f
-                         JOIN orders o USING(client_order_id)
+                         f.executed_at_ms,o.client_order_id,s.strategy FROM fills f
+                         JOIN orders o USING(client_order_id) JOIN signals s ON s.id=o.signal_id
                          ORDER BY f.executed_at_ms,f.rowid""").fetchall()
+    close_reasons = {}
+    for target_id, stop_id in db.execute("SELECT target_id,stop_id FROM protection_lists"):
+        close_reasons[target_id] = "Take-profit"
+        close_reasons[stop_id] = "Stop-loss"
     # A filled order without a local fill is not usable cost-basis evidence.
-    filled_ids = {r[-1] for r in rows}
+    filled_ids = {r[-2] for r in rows}
     incomplete = {o["symbol"] for o in orders
                   if o["status"] in {"FILLED", "PARTIALLY_FILLED"} and o["ref"] not in filled_ids}
     for o in orders:
         o["has_fills"] = o["ref"] in filled_ids
     lots = defaultdict(deque)
     closed = {}
-    for symbol, side, p, q, f, asset, ts, ref in rows:
+    for symbol, side, p, q, f, asset, ts, ref, strategy in rows:
         price, qty, fee = map(Decimal, (p, q, f))
         base = symbol[:-4]
         known_fee = asset in (base, "USDT") or fee == 0
@@ -74,28 +81,40 @@ def journal(db):
                 incomplete.add(symbol)
                 continue
             cost = price * qty + (fee if asset == "USDT" else ZERO)
-            lots[symbol].append([held, cost, known_fee])
+            lots[symbol].append([held, cost, known_fee, price * held])
             continue
         consumed = qty + (fee if asset == base else ZERO)
         proceeds = price * qty - (fee if asset == "USDT" else ZERO)
-        remaining, cost = consumed, ZERO
+        remaining, cost, raw_cost = consumed, ZERO, ZERO
         while remaining and lots[symbol]:
             lot = lots[symbol][0]
             take = min(remaining, lot[0])
             allocation = lot[1] * take / lot[0]
             cost += allocation
+            raw_allocation = lot[3] * take / lot[0]
+            raw_cost += raw_allocation
             lot[0] -= take
             lot[1] -= allocation
+            lot[3] -= raw_allocation
             remaining -= take
             known_fee = known_fee and lot[2]
             if lot[0] == 0:
                 lots[symbol].popleft()
         if remaining:
             incomplete.add(symbol)
+        close_reason = close_reasons.get(ref)
+        if not close_reason:
+            close_reason = "Manual close" if strategy.startswith("manual-demo:") else "Recorded sell"
         old = closed.setdefault(ref, dict(symbol=symbol, ref=ref, quantity=ZERO,
-                                          proceeds=ZERO, pnl=ZERO, time=ts))
+                                          proceeds=ZERO, pnl=ZERO, time=ts, reason=close_reason,
+                                          gross_exit=ZERO, gross_entry=ZERO, basis_qty=ZERO,
+                                          missing_basis=False))
         old["quantity"] += qty
         old["proceeds"] += proceeds
+        old["gross_exit"] += price * qty
+        old["gross_entry"] += raw_cost
+        old["basis_qty"] += consumed
+        old["missing_basis"] |= bool(remaining)
         old["time"] = max(ts, old["time"])
         old["pnl"] = (old["pnl"] + proceeds - cost
                       if old["pnl"] is not None and known_fee and not remaining else None)
@@ -110,11 +129,15 @@ def journal(db):
         if qty <= 0:
             continue
         cost = sum((lot[1] for lot in queue), ZERO)
+        entry_notional = sum((lot[3] for lot in queue), ZERO)
         known = symbol not in incomplete and all(lot[2] for lot in queue)
         bracket = protection.get(symbol)
         active = bracket is not None and bracket[3] == "ACTIVE"
-        positions.append(dict(symbol=symbol, quantity=text(qty), entry=text(cost / qty),
-                              cost=text(cost) if known else None,
+        positions.append(dict(symbol=symbol, quantity=text(qty), entry=text(entry_notional / qty),
+                              entry_notional=text(entry_notional), cost=text(cost) if known else None,
+                              closing=any(o["symbol"] == symbol and o["side"] == "SELL"
+                                          and o["ref"] not in close_reasons and o["status"] in NONTERMINAL
+                                          for o in orders),
                               stop=bracket[1] if active else None, target=bracket[0] if active else None,
                               protection_state=bracket[3] if bracket else None,
                               protected_quantity=bracket[2] if active else None,
@@ -126,6 +149,10 @@ def journal(db):
     realized = (None if incomplete or any(x["pnl"] is None for x in closed_list)
                 else sum((x["pnl"] for x in closed_list), ZERO))
     for x in closed_list:
+        gross_entry, basis_qty, missing_basis = (x.pop(k) for k in ("gross_entry","basis_qty","missing_basis"))
+        gross_exit = x.pop("gross_exit")
+        x["entry"] = text(gross_entry / basis_qty) if basis_qty and not missing_basis else None
+        x["exit"] = text(gross_exit / x["quantity"]) if x["quantity"] else None
         for name in ("pnl", "quantity", "proceeds"):
             x[name] = text(x[name])
     events = db.execute("SELECT occurred_at,action,outcome FROM events ORDER BY id DESC LIMIT 30").fetchall()
@@ -154,7 +181,10 @@ def private_snapshot(creds):
         balances = pool.submit(request_demo, "GET", "/api/v3/account", {"omitZeroBalances": "true"}, creds)
         orders = pool.submit(request_demo, "GET", "/api/v3/openOrders", {}, creds)
         account, open_orders = balances.result(), orders.result()
-    return account_fields(account, open_orders)
+    fields = account_fields(account, open_orders)
+    cap = min(MAX_USDT, Decimal(fields["available"]) * MAX_FREE_USDT_FRACTION)
+    return {**fields, "entry_cap":text(cap.quantize(USDT_CENT, rounding=ROUND_DOWN))
+            if account.get("canTrade") is True else None}
 
 
 def account_fields(account, open_orders):
@@ -248,16 +278,20 @@ class Dashboard(BaseHTTPRequestHandler):
         if not isinstance(value, bytes):
             value = json.dumps(value, allow_nan=False).encode()
         self.send_response(status)
-        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header("Content-Type", kind if kind.startswith("image/") else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(value)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
-        self.end_headers()
-        self.wfile.write(value)
+                         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        try:
+            self.end_headers()
+            self.wfile.write(value)
+        except (BrokenPipeError, ConnectionResetError):
+            # Navigating to a different page can discard an in-flight poll.
+            pass
 
     def do_GET(self):
         if not self.valid_host():

@@ -26,6 +26,10 @@ class ProtectionTests(unittest.TestCase):
         self.list_id,self.b,self.t,self.s=p.ids(self.ref)
         self.params=p.prices_and_qty("ETHUSDT","15",self.ref,"1.5","3",self.info,"3000","2999","0.001")
 
+    def account(self, free="2000", locked="0", **overrides):
+        return {"accountType":"SPOT","canTrade":True,
+                "balances":[{"asset":"USDT","free":free,"locked":locked}],**overrides}
+
     def test_build_limits_enforces_bracket_and_rounds_to_exchange(self):
         self.assertEqual(self.params["workingTimeInForce"],"FOK")
         self.assertEqual(self.params["pendingAbovePrice"],"3090.00")
@@ -45,11 +49,16 @@ class ProtectionTests(unittest.TestCase):
 
     def test_preview_uses_only_binance_test_endpoint_for_fees(self):
         public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"}])
-        send=Mock(return_value={k:{"taker":".001" if k.startswith("standard") else "0"} for k in
-                              ("standardCommissionForOrder","specialCommissionForOrder","taxCommissionForOrder")})
+        commission={k:{"taker":".001" if k.startswith("standard") else "0"} for k in
+                    ("standardCommissionForOrder","specialCommissionForOrder","taxCommissionForOrder")}
+        send=Mock(side_effect=[self.account("500","30000"),commission])
         result=p.prepare("ETHUSDT","15",self.ref,"1.5","3",self.creds,public,send)
         self.assertEqual(send.call_args.args[:2],("POST","/api/v3/order/test"))
+        self.assertEqual(send.call_args_list[0].args[:2],("GET","/api/v3/account"))
         self.assertEqual(result["pendingBelowType"],"STOP_LOSS")
+        cost=p.decimal(result["workingQuantity"])*p.decimal(result["workingPrice"])
+        self.assertLessEqual(cost,p.decimal("10"))
+        self.assertGreater(cost,p.decimal("9"))
         self.assertEqual(self.db.execute("SELECT count(*) FROM protection_lists").fetchone(),(0,))
 
     def reply(self):
@@ -58,7 +67,7 @@ class ProtectionTests(unittest.TestCase):
                             for idx,cid in enumerate((self.b,self.t,self.s),10)])
 
     def test_timeout_records_in_intent_and_never_posts_twice(self):
-        send=Mock(side_effect=[[],TimeoutError(),[]])
+        send=Mock(side_effect=[[],self.account(),TimeoutError(),[],self.account()])
         with self.assertRaises(TimeoutError):
             p.submit_list(self.db,self.params,self.ref,"15",self.creds,send)
         with self.assertRaisesRegex(p.ProtectionError,"already used"):
@@ -71,6 +80,7 @@ class ProtectionTests(unittest.TestCase):
         def send(method, route, params, _):
             calls.append((method, route))
             if route.endswith("/openOrders"): return []
+            if route.endswith("/account"): return self.account()
             if "/orderList" in route: return self.reply()
             if route.endswith("/myTrades"):
                 return [dict(id=99,orderId=10,symbol="ETHUSDT",time=100,qty="0.0050",
@@ -91,3 +101,33 @@ class ProtectionTests(unittest.TestCase):
             self.db.execute("UPDATE orders SET status='EXPIRED' WHERE client_order_id=?",(self.s,))
         r=self.db.execute("SELECT ref,symbol,entry_id,target_id,stop_id,quantity FROM protection_lists").fetchone()
         self.assertEqual(p.classify(self.db,r),"NEEDS_ATTENTION")
+
+
+    def test_low_balance_non_viable_bracket_never_reaches_order_test_or_submit(self):
+        public=Mock(side_effect=[{"symbols":[self.info]},{"askPrice":"3000"},{"price":"2999"}])
+        send=Mock(return_value=self.account("100"))
+        with self.assertRaisesRegex(p.ProtectionError,"notional limits"):
+            p.prepare("ETHUSDT","15",self.ref,"1.5","3",self.creds,public,send)
+        self.assertEqual([call.args[:2] for call in send.call_args_list],[("GET","/api/v3/account")])
+
+    def test_execution_uses_fresh_available_balance_and_does_not_post_if_it_falls(self):
+        send=Mock(side_effect=[[],self.account("500","90000")])
+        with self.assertRaisesRegex(p.ProtectionError,"2% cap"):
+            p.submit_list(self.db,self.params,self.ref,"15",self.creds,send)
+        self.assertEqual([call.args[:2] for call in send.call_args_list],
+                         [("GET","/api/v3/openOrders"),("GET","/api/v3/account")])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM protection_lists").fetchone(),(0,))
+
+    def test_budget_never_exceeds_request_or_absolute_cap_and_rounds_down(self):
+        for requested, free, expected in (("15","90000","15.00"),("100","90000","25.00"),
+                                           ("15","501.2399","10.02"),("15","0.51","0.01")):
+            send=Mock(return_value=self.account(free))
+            self.assertEqual(str(p.fresh_entry_budget(requested,self.creds,send)),expected)
+
+    def test_unverifiable_balance_fails_closed(self):
+        duplicate=self.account()["balances"]*2
+        for account in (None,self.account(canTrade=False),self.account(accountType="MARGIN"),
+                        self.account(balances=[]),self.account(balances=duplicate),self.account("nan"),
+                        self.account("-1"),self.account("0")):
+            with self.subTest(account=account), self.assertRaises(p.ProtectionError):
+                p.fresh_entry_budget("15",self.creds,Mock(return_value=account))

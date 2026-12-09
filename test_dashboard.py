@@ -21,10 +21,10 @@ class DashboardTests(unittest.TestCase):
         self.db = init_db(self.path)
         self.addCleanup(self.db.close)
 
-    def fill(self, cid, side, qty, price, fee="0", asset="USDT", tick=1):
+    def fill(self, cid, side, qty, price, fee="0", asset="USDT", tick=1, strategy="test"):
         with self.db:
             s = self.db.execute("""INSERT INTO signals(strategy,symbol,candle_close_ms,decision)
-                                VALUES ('test','BTCUSDT',?,?)""",(tick,side)).lastrowid
+                                VALUES (?,'BTCUSDT',?,?)""",(strategy,tick,side)).lastrowid
             self.db.execute("INSERT INTO orders(client_order_id,signal_id,symbol,side,status) VALUES (?,?,'BTCUSDT',?,'FILLED')",(cid,s,side))
             self.db.execute("INSERT INTO fills VALUES ('BTCUSDT',?,?,?,?,?,?,?)",
                             (cid,cid,price,qty,fee,asset,tick))
@@ -35,6 +35,10 @@ class DashboardTests(unittest.TestCase):
         j=d.journal(self.db)
         self.assertEqual(Decimal(j["closed"][0]["pnl"]),Decimal("2.985"))
         self.assertEqual(Decimal(j["positions"][0]["quantity"]),Decimal(".001"))
+        self.assertEqual(Decimal(j["positions"][0]["entry_notional"]),Decimal("10"))
+        self.assertEqual(Decimal(j["closed"][0]["entry"]),Decimal("10000"))
+        self.assertEqual(Decimal(j["closed"][0]["exit"]),Decimal("13000"))
+        self.assertEqual(j["closed"][0]["reason"],"Recorded sell")
         self.assertIsNone(j["positions"][0]["target"])
         self.assertIsNone(j["positions"][0]["stop"])
 
@@ -107,3 +111,19 @@ class DashboardTests(unittest.TestCase):
     def test_live_transport_cannot_call_write_endpoint(self):
         with self.assertRaisesRegex(ValueError, "read-only"):
             d.live_preview.request("/api/v3/order")
+
+    def test_close_reason_uses_binance_leg_id_and_not_profit_sign(self):
+        self.fill("b","BUY","0.002","10000")
+        self.fill("target","SELL","0.001","11000",tick=2)
+        self.fill("stop","SELL","0.001","9000",tick=3)
+        with self.db:
+            self.db.execute("""INSERT INTO protection_lists
+                (ref,list_client_id,symbol,entry_id,target_id,stop_id,entry_price,target_price,stop_price,quantity,state)
+                VALUES ('br','list','BTCUSDT','b','target','stop','10000','11000','9000','.002','EXIT_FILLED')""")
+        self.assertEqual([o["reason"] for o in d.journal(self.db)["closed"]],["Stop-loss","Take-profit"])
+
+    def test_demo_dashboard_cap_uses_free_balance_not_locked_balance(self):
+        account={"accountType":"SPOT","canTrade":True,"balances":[{"asset":"USDT","free":"123.45","locked":"999"}]}
+        with patch.object(d,"request_demo",side_effect=lambda method,route,params,creds:
+                          account if route.endswith("/account") else []):
+            self.assertEqual(d.private_snapshot(("dummy","dummy"))["entry_cap"],"2.46")
