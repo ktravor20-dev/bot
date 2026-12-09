@@ -29,7 +29,7 @@ def ready(db):
     if not proof:
         return False, WAIT
     uncertain = db.execute("""SELECT 1 FROM protection_lists
-                              WHERE state IN ('UNKNOWN','ACCEPTED','NEEDS_ATTENTION','CHECK_DELAYED') LIMIT 1""").fetchone()
+                              WHERE state IN ('UNKNOWN','ACCEPTED','NEEDS_ATTENTION','CHECK_DELAYED','CLOSE_PENDING') LIMIT 1""").fetchone()
     if uncertain:
         return False, "Resolve the order lists that still need a protection check."
     return True, DISCLAIMER
@@ -102,7 +102,7 @@ class DemoAuto:
             return
         # No simultaneous linked positions for the one-pair trial.
         if db.execute("""SELECT 1 FROM protection_lists WHERE symbol=? AND
-                         state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED') LIMIT 1""",
+                         state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED','CLOSE_PENDING') LIMIT 1""",
                       (PAIR,)).fetchone():
             return
         clock=int(time.time()*1000) if now_ms is None else now_ms

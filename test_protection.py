@@ -104,7 +104,8 @@ class ProtectionTests(unittest.TestCase):
         pos=journal(self.db)["positions"][0]
         self.assertEqual(pos["stop"],"2955.00")
         self.assertEqual(pos["target"],"3090.00")
-        self.assertFalse(pos["closable"])
+        self.assertTrue(pos["closable"])
+        self.assertTrue(pos["protected_close"])
         with self.db:
             self.db.execute("UPDATE orders SET status='EXPIRED' WHERE client_order_id=?",(self.s,))
         r=self.db.execute("SELECT ref,symbol,entry_id,target_id,stop_id,quantity FROM protection_lists").fetchone()
@@ -167,3 +168,43 @@ class ProtectionTests(unittest.TestCase):
         self.assertEqual(p.sync(self.db,self.ref,self.creds,refreshed),"ACTIVE")
         self.assertEqual(refreshed.call_args_list[0].args[:2],("GET","/api/v3/openOrders"))
         self.assertEqual(refreshed.call_count,1)
+
+    def test_protected_close_confirms_exact_position_and_uses_stop_on_failure(self):
+        from protected_close import protected_close
+        from dashboard_server import close_quantity, journal
+        p.reserve_list(self.db,self.params,self.ref,"15")
+        p.save_link(self.db,self.ref,self.reply())
+        with self.db:
+            self.db.execute("UPDATE orders SET status='FILLED' WHERE client_order_id=?",(self.b,))
+            self.db.execute("UPDATE orders SET status='NEW' WHERE client_order_id IN (?,?)",(self.t,self.s))
+            self.db.execute("INSERT INTO fills VALUES ('ETHUSDT','99',?,'3000','0.005','0.000005','ETH',100)",(self.b,))
+        state=self.db.execute("SELECT ref,symbol,entry_id,target_id,stop_id,quantity FROM protection_lists").fetchone()
+        self.assertEqual(p.classify(self.db,state),"ACTIVE")
+        pos=journal(self.db)["positions"][0]
+        self.assertTrue(pos["closable"] and pos["protected_close"])
+        size=self.params["pendingQuantity"]
+        exits=[dict(clientOrderId=self.t,orderId=11,symbol="ETHUSDT",side="SELL",status="NEW",
+                    type="LIMIT_MAKER",orderListId=3,origQty=size,price=self.params["pendingAbovePrice"],executedQty="0"),
+               dict(clientOrderId=self.s,orderId=12,symbol="ETHUSDT",side="SELL",status="NEW",
+                    type="STOP_LOSS",orderListId=3,origQty=size,stopPrice=self.params["pendingBelowStopPrice"],executedQty="0")]
+        info={**self.info,"cancelReplaceAllowed":True,"orderTypes":[*self.info["orderTypes"],"MARKET"]}
+        account={"accountType":"SPOT","canTrade":True,"balances":[{"asset":"ETH","locked":size,"free":"3"}]}
+        def send(method,endpoint,params,creds):
+            if endpoint.endswith("/account"): return account
+            if endpoint.endswith("/openOrders"): return exits
+            self.assertEqual((method,endpoint),("POST","/api/v3/order/cancelReplace"))
+            self.assertEqual(params["cancelReplaceMode"],"STOP_ON_FAILURE")
+            self.assertEqual(params["cancelRestrictions"],"ONLY_NEW")
+            self.assertEqual(params["cancelOrigClientOrderId"],self.t)
+            self.assertEqual(p.decimal(params["quantity"]),p.decimal(size))
+            return dict(cancelResult="SUCCESS",newOrderResult="SUCCESS",
+                        cancelResponse={"orderListId":3,"orderReports":[
+                            {"orderId":oid,"symbol":"ETHUSDT","status":"CANCELED","executedQty":"0"} for oid in (11,12)]},
+                        newOrderResponse={"orderId":19,"status":"FILLED","symbol":"ETHUSDT","side":"SELL",
+                                          "clientOrderId":params["newClientOrderId"],"transactTime":110,
+                                          "fills":[dict(tradeId=100,price="3001",qty=size,commission="0",commissionAsset="USDT")]})
+        public=Mock(side_effect=[{"symbols":[info]},{"bidPrice":"3001"}])
+        result=protected_close(self.db,"ETHUSDT",pos,"a"*24,self.creds,close_quantity,send,public)
+        self.assertEqual(result["status"],"FILLED")
+        self.assertIn(("MANUALLY_CLOSED",),self.db.execute("SELECT state FROM protection_lists").fetchall())
+        self.assertEqual(journal(self.db)["closed"][0]["reason"],"Manual close")

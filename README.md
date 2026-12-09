@@ -69,8 +69,11 @@ TRADEBOT_DEMO_ORDERS=1 .venv/bin/python protection.py place --submit-demo --symb
 If anything times out, **do not resend**, and check that same reference.
 The local intent is written before exchange submission. The dashboard reports
 TP/SL only on confirmed active protection, and the local dashboard refreshes all legs in the background. A delayed check
-keeps the last confirmed prices labeled as such and retries automatically. This release does not cancel protection for manual close:
-both exchange legs must be reconciled before a new action. The initial
+keeps the last confirmed prices labeled as such and retries automatically. For a protected manual close, Tradebot confirms both exits and uses Binance
+Demo's stop-on-failure cancel-and-replace to request one market sell of the
+covered quantity. The browser asks for explicit confirmation first. If Binance
+cancels the exits but rejects the sell, the position may remain open without
+protection; the dashboard flags that outcome. Never repeat an unconfirmed close. The initial
 unprotected BTC smoke-test position is unchanged. Do not assume a bracket is
 active just because its entry was filled: check for **ACTIVE** or investigate
 the warning. Automatic strategy entries start off and require the separate Settings opt-in.

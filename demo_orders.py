@@ -32,8 +32,9 @@ NONTERMINAL = {"SUBMISSION_UNKNOWN", "NEW", "PENDING_NEW", "PENDING_CANCEL", "PA
 
 class DemoError(Exception):
     """An exchange HTTP failure without credentials or raw response attached."""
-    def __init__(self, status, code):
+    def __init__(self, status, code, cancel_replace=None):
         self.status, self.code = status, code
+        self.cancel_replace = cancel_replace
         super().__init__(f"Demo HTTP {status}" + (f", Binance code {code}" if code else ""))
 
 
@@ -44,10 +45,16 @@ def request_demo(method, endpoint, params, credentials):
         ("GET", "/api/v3/order"), ("GET", "/api/v3/myTrades"),
         ("GET", "/api/v3/account"), ("GET", "/api/v3/openOrders"),
         ("POST", "/api/v3/orderList/otoco"), ("GET", "/api/v3/orderList"),
+        ("POST", "/api/v3/order/cancelReplace"),
     }:
         raise ValueError("Invalid Demo method or endpoint")
     if (method, endpoint) == ("POST", "/api/v3/order") and params.get("side") != "SELL":
         raise ValueError("New Demo buys must have take-profit and stop-loss attached.")
+    if (method, endpoint) == ("POST", "/api/v3/order/cancelReplace") and (
+        params.get("side"),params.get("type"),params.get("cancelReplaceMode"),
+        params.get("cancelRestrictions"),params.get("orderRateLimitExceededMode")) != (
+        "SELL","MARKET","STOP_ON_FAILURE","ONLY_NEW","DO_NOTHING"):
+        raise ValueError("Only the guarded manual Demo close may replace an order.")
     key, secret = credentials
     timestamp = demo_get("/api/v3/time")["serverTime"]
     if type(timestamp) is not int or timestamp <= 0:
@@ -64,14 +71,21 @@ def request_demo(method, endpoint, params, credentials):
             return json.load(response)
     except HTTPError as exc:
         code = None
+        outcome = None
         try:
             with exc:
-                value = json.loads(exc.read(4096)).get("code")
+                envelope = json.loads(exc.read(8192))
+                value = envelope.get("code")
                 if type(value) is int:
                     code = value
+                if endpoint=="/api/v3/order/cancelReplace":
+                    data=envelope.get("data",{})
+                    cancel,new=data.get("cancelResult"),data.get("newOrderResult")
+                    if cancel in ("SUCCESS","FAILURE") and new in ("SUCCESS","FAILURE","NOT_ATTEMPTED"):
+                        outcome=cancel,new
         except (ValueError, OSError, AttributeError):
             pass
-        raise DemoError(exc.code, code) from None
+        raise DemoError(exc.code, code, outcome) from None
 
 
 def market_order(symbol, side, usdt, reference):

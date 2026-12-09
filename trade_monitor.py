@@ -11,7 +11,7 @@ from tradebot import DEFAULT_DB, init_db
 
 def pending_checks(db):
     lists=db.execute("""SELECT ref FROM protection_lists
-                        WHERE state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED')
+                        WHERE state IN ('UNKNOWN','ACCEPTED','ENTRY_PENDING','ACTIVE','NEEDS_ATTENTION','CHECK_DELAYED','CLOSE_PENDING')
                         ORDER BY rowid""").fetchall()
     orders=db.execute("""SELECT o.symbol,o.client_order_id FROM orders o
                          WHERE (o.status IN ('SUBMISSION_UNKNOWN','NEW','PENDING_NEW','PENDING_CANCEL','PARTIALLY_FILLED')

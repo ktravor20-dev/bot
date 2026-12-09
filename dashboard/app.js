@@ -70,7 +70,8 @@ function sellFeedback(state) {
     EXPIRED:["warning","The sell expired. Check Positions for what remains."],
     EXPIRED_IN_MATCH:["warning","The sell expired. Check Positions for what remains."],
     CANCELED:["warning","The sell was canceled. Check Positions for what remains."],
-    REJECTED:["error","Binance refused the sell. No sell went through."]
+    REJECTED:["error","Binance refused the sell. No sell went through."],
+    EXITS_CANCELED_SELL_FAILED:["error","Binance canceled the exits but the sell failed. Check the still-open position in Binance Demo now."]
   })[state]||["warning","The sell result is not confirmed. Check Events before trying again."];
 }
 async function api(path, data) {
@@ -234,7 +235,12 @@ function positions() {
       !state.account||state.accountError?"Waiting for a fresh verified Binance Demo account connection.":
       !p.closable?"An active protection list or an unresolved order must be reviewed first.":"Open confirmation";
     if(button.disabled&&!state.busy) actions.append(element("p",button.title,"muted close-help"));
-    button.onclick=()=>{state.closeSymbol=p.symbol; $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal"; $("confirm-close").showModal();};
+    button.onclick=()=>{
+      state.closeSymbol=p.symbol;
+      $("confirm-detail").textContent=p.symbol+" · "+fmt(p.quantity,12)+" coins in Tradebot’s journal";
+      $("confirm-risk").hidden=!p.protected_close;
+      $("confirm-close").showModal();
+    };
     controls.append(button); actions.append(controls);
     if(p.protection_state) {
       const description=p.protection_state==="ACTIVE"?
@@ -252,7 +258,7 @@ function protectionOverview() {
   const root=$("protection-list");
   const shown=new Set((state.journal?.positions||[]).map(p=>p.protection_ref));
   const entries=(state.journal?.protections||[]).filter(entry=>!shown.has(entry.ref) &&
-      !["NO_ENTRY","EXIT_FILLED","REJECTED"].includes(entry.state));
+      !["NO_ENTRY","EXIT_FILLED","REJECTED","MANUALLY_CLOSED"].includes(entry.state));
   root.hidden=!entries.length;
   root.replaceChildren();
   for(const entry of entries) {

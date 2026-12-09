@@ -22,6 +22,7 @@ import live_preview
 from demo_auto import DemoAuto
 from trade_monitor import TradeMonitor
 from protection import MAX_FREE_USDT_FRACTION, USDT_CENT
+from protected_close import ProtectedCloseError, protected_close
 
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "application/javascript"),
          "/style.css": ("style.css", "text/css"),
@@ -40,7 +41,7 @@ def text(value):
 
 
 def tone(reason):
-    if isinstance(reason, (CredentialError, UserError)):
+    if isinstance(reason, (CredentialError, UserError, ProtectedCloseError)):
         return str(reason)
     if isinstance(reason, DemoError):
         return friendly_exchange(reason.code)
@@ -106,7 +107,7 @@ def journal(db):
             incomplete.add(symbol)
         close_reason = close_reasons.get(ref)
         if not close_reason:
-            close_reason = "Manual close" if strategy.startswith("manual-demo:") else "Recorded sell"
+            close_reason = "Manual close" if strategy.startswith(("manual-demo:","manual-demo-protected:")) else "Recorded sell"
         old = closed.setdefault(ref, dict(symbol=symbol, ref=ref, quantity=ZERO,
                                           proceeds=ZERO, pnl=ZERO, time=ts, reason=close_reason,
                                           gross_exit=ZERO, gross_entry=ZERO, basis_qty=ZERO,
@@ -139,6 +140,11 @@ def journal(db):
         last_known = active or (bracket is not None and bracket[3] == "CHECK_DELAYED" and bracket[4]
                                 and db.execute("SELECT 1 FROM events WHERE action='protection_verified' AND outcome=?",
                                                (bracket[5],)).fetchone() is not None)
+        linked_open = active and db.execute("""SELECT COUNT(*) FROM orders WHERE status='NEW' AND
+                     client_order_id IN (SELECT target_id FROM protection_lists WHERE ref=?
+                     UNION SELECT stop_id FROM protection_lists WHERE ref=?)""",(bracket[5],bracket[5])).fetchone()[0]==2
+        other_pending = any(o["symbol"]==symbol and o["status"] in NONTERMINAL and o["ref"] not in close_reasons
+                            for o in orders)
         positions.append(dict(symbol=symbol, quantity=text(qty), entry=text(entry_notional / qty),
                               entry_notional=text(entry_notional), cost=text(cost) if known else None,
                               closing=any(o["symbol"] == symbol and o["side"] == "SELL"
@@ -149,8 +155,11 @@ def journal(db):
                               protected_quantity=bracket[2] if last_known else None,
                               protection_checked=bracket[4] if bracket else None,
                               protection_ref=bracket[5] if bracket else None,
-                              closable=(symbol in PAIRS and symbol not in pending and symbol not in incomplete
-                                        and (not bracket or bracket[3] in {"REJECTED","NO_ENTRY","EXIT_FILLED"}))))
+                              protected_close=bool(linked_open),
+                              closable=(symbol in PAIRS and symbol not in incomplete and
+                                        (bool(linked_open and not other_pending) or
+                                         (symbol not in pending and (not bracket or bracket[3] in
+                                          {"REJECTED","NO_ENTRY","EXIT_FILLED","MANUALLY_CLOSED"}))))))
     closed_list = sorted(closed.values(), key=lambda x: x["time"], reverse=True)
     realized = (None if incomplete or any(x["pnl"] is None for x in closed_list)
                 else sum((x["pnl"] for x in closed_list), ZERO))
@@ -252,6 +261,9 @@ def close_position(db, symbol, request_id, creds):
         pos = next((p for p in journal(db)["positions"] if p["symbol"] == symbol), None)
         if not pos or not pos["closable"]:
             raise UserError("There is no eligible Tradebot position to close for this pair.")
+        if pos["protected_close"]:
+            return protected_close(db,symbol,pos,request_id,creds,close_quantity,
+                                   send=request_demo,public=demo_get)
         open_orders = request_demo("GET", "/api/v3/openOrders", {"symbol": symbol}, creds)
         if open_orders:
             raise UserError("Binance has an open order for this pair. Review it before closing.")
@@ -380,14 +392,14 @@ class Dashboard(BaseHTTPRequestHandler):
                     linked = "TB_"+hashlib.sha256(("dash-close-"+ref).encode()).hexdigest()[:30] if isinstance(ref,str) else None
                     order = db.execute("SELECT status FROM orders WHERE client_order_id=?",(linked,)).fetchone()
                     if not order and symbol in PAIRS:
-                        detail = tone(exc) if isinstance(exc,(UserError,CredentialError,DemoError)) else "The validation or connection check did not finish."
+                        detail = tone(exc) if isinstance(exc,(UserError,CredentialError,ProtectedCloseError,DemoError)) else "The validation or connection check did not finish."
                         with db:
                             log_activity(db,"error","Manual close not sent",detail,symbol=symbol)
                         return self.out({"error":"No sell was sent. "+detail},409)
                     if order:
                         if order[0]=="REJECTED":
                             return self.out({"error":"Binance refused the sell. "+tone(exc)},409)
-                        return self.out({"error":"Binance did not confirm the sell. Check Events before trying again.",
+                        return self.out({"error":"Binance did not confirm the sell or whether the exits are still active. Check Binance Demo before trying again.",
                                          "uncertain":True},503)
                     raise
         except PUBLIC_ERRORS as exc:

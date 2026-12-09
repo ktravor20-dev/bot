@@ -19,7 +19,7 @@ DEFAULT_STOP = "1.5"
 DEFAULT_TARGET = "3.0"
 MAX_FREE_USDT_FRACTION = Decimal("0.02")
 USDT_CENT = Decimal("0.01")
-PORTFOLIO_STATES = {"UNKNOWN", "ACCEPTED", "ENTRY_PENDING", "ACTIVE", "NEEDS_ATTENTION", "CHECK_DELAYED"}
+PORTFOLIO_STATES = {"UNKNOWN", "ACCEPTED", "ENTRY_PENDING", "ACTIVE", "NEEDS_ATTENTION", "CHECK_DELAYED", "CLOSE_PENDING"}
 
 
 class ProtectionError(ValueError):
@@ -290,7 +290,16 @@ def classify(db,row):
     bought = sum((decimal(q)-(decimal(f) if a==symbol[:-4] else 0) for q,f,a in buy_fills), Decimal(0))
     sold = sum((decimal(q)+(decimal(f) if a==symbol[:-4] else 0) for q,f,a in db.execute(
         "SELECT quantity,fee,fee_asset FROM fills WHERE client_order_id IN (?,?)",(tp,sl))),Decimal(0))
-    if not bought and entry in {"CANCELED","REJECTED","EXPIRED","EXPIRED_IN_MATCH"}:
+    prefix="manual-demo-protected:"+ref+":"
+    manual = db.execute("""SELECT o.status,o.client_order_id FROM orders o JOIN signals s ON s.id=o.signal_id
+                           WHERE substr(s.strategy,1,?)=?""",(len(prefix),prefix)).fetchall()
+    manual_fills=sum((decimal(q) for status,cid in manual for (q,) in db.execute(
+        "SELECT quantity FROM fills WHERE client_order_id=?",(cid,))),Decimal(0))
+    if manual_fills>=decimal(size) and target in {"CANCELED","EXPIRED"} and stop in {"CANCELED","EXPIRED"}:
+        state="MANUALLY_CLOSED"
+    elif any(status in NONTERMINAL for status,cid in manual):
+        state="CLOSE_PENDING"
+    elif not bought and entry in {"CANCELED","REJECTED","EXPIRED","EXPIRED_IN_MATCH"}:
         state = "NO_ENTRY"
     elif not bought and entry in {"NEW","PENDING_NEW"}:
         state = "ENTRY_PENDING"
