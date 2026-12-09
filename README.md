@@ -150,3 +150,30 @@ combined sell against the Binance rules and shows how much additional BTC
 would be included. It never buys, deposits or transfers funds; the combined
 sell requires explicit confirmation of its maximum quantity. Any P&L shown
 for a combined exit is only for the Tradebot-tracked part.
+
+
+## ETH entry comparison and planned loss
+
+The new-buy path estimates loss at its stop using the full planned quantity
+and a 40-basis-point round-trip cost buffer. If that estimate exceeds
+1 virtual USDT, sizing is reduced before order validation; the submission
+path also rejects any over-budget plan. The 2% free-USDT cap, 25 USDT hard
+cap, and 15 USDT automatic-trial ceiling still apply. A gap through the
+stop, missed fill, or higher costs can exceed the estimate.
+
+Reproduce the historical comparison with:
+`python3 evaluate_breakout.py data/eth_daily_tradebot_comparison.json`.
+It accepts complete UTC ETHUSDT daily candles in Binance kline-array format.
+Both variants use next-open entries, identical 1.5% stops, 3% targets and
+allocation constraints. It applies fees/slippage, resolves same-bar
+stop/target ambiguity in favor of the stop, and models gaps at the open.
+It does not replay fills from the order book. The saved public data and
+JSON result are excluded from Git.
+
+On the 2026 sample through Dec 8, the plain breakout lost 2.51 USDT and the
+rising-50-day-average filter lost 1.09 after base costs, on separate simulated
+1,000 USDT books. The filter closed 17 trades vs. 25 for the baseline and
+lost 2.52 under cost stress. Sitting out beat both in that window. Results
+are historical and some dates overlap earlier research. The candidate filter
+was not enabled, the existing experimental strategy was not promoted, and the
+comparison does not alter any open trade.

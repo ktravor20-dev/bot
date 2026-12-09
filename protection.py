@@ -17,6 +17,8 @@ from trade_activity import add as log_activity, order_change
 
 DEFAULT_STOP = "1.5"
 DEFAULT_TARGET = "3.0"
+MAX_PLANNED_LOSS_USDT = Decimal("1")
+ROUND_TRIP_RISK_BUFFER = Decimal("0.004")
 MAX_FREE_USDT_FRACTION = Decimal("0.02")
 USDT_CENT = Decimal("0.01")
 PORTFOLIO_STATES = {"UNKNOWN", "ACCEPTED", "ENTRY_PENDING", "ACTIVE", "NEEDS_ATTENTION", "CHECK_DELAYED", "CLOSE_PENDING"}
@@ -60,6 +62,11 @@ def floor_for_lots(raw, lots):
     return qty
 
 
+def planned_loss(qty, entry, stop):
+    """Estimate stop loss from the full entry quantity plus a cost buffer."""
+    return decimal(qty)*(decimal(entry)-decimal(stop)+decimal(entry)*ROUND_TRIP_RISK_BUFFER)
+
+
 def validate_inputs(symbol, usdt, ref, stop, target):
     if symbol not in PAIRS or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", ref):
         raise ProtectionError("Invalid Spot pair or order reference.")
@@ -99,7 +106,10 @@ def prices_and_qty(symbol, usdt, ref, stop, target, market_data, ask, last, fee)
     if any(p < low or (high and p > high) for p in (entry, below, above)):
         raise ProtectionError("A linked order price is outside Binance limits.")
     lot = filters["LOT_SIZE"]
-    amount = floor_for_lots(decimal(usdt)/entry, [lot])
+    loss_per_coin=planned_loss("1",entry,below)
+    amount = floor_for_lots(min(decimal(usdt)/entry,MAX_PLANNED_LOSS_USDT/loss_per_coin), [lot])
+    if planned_loss(amount,entry,below)>MAX_PLANNED_LOSS_USDT:
+        raise ProtectionError("Estimated planned loss exceeds 1 USDT.")
     fee = decimal(fee)
     if fee >= Decimal(".05"):
         raise ProtectionError("Could not establish a reasonable base-asset commission.")
@@ -246,6 +256,9 @@ def submit_list(db, params, ref, budget, credentials, send=None):
              < decimal(params["pendingAbovePrice"]) and
              0 < decimal(params["pendingQuantity"]) <= decimal(params["workingQuantity"])):
         raise ProtectionError("Both protective legs must be valid.")
+    if planned_loss(params["workingQuantity"],params["workingPrice"],
+                    params["pendingBelowStopPrice"])>MAX_PLANNED_LOSS_USDT:
+        raise ProtectionError("Estimated planned loss exceeds 1 USDT. No order was sent.")
     if send("GET","/api/v3/openOrders",{"symbol":params["symbol"]},credentials):
         raise ProtectionError("Binance already has an order for this pair.")
     # Recheck against the current exchange balance, not the earlier preview or dashboard snapshot.
@@ -392,8 +405,10 @@ def main(argv=None):
         plan=prepare(args.symbol,args.usdt,args.ref,args.stop_pct,args.target_pct,credentials)
         if args.action=="preview":
             notional = decimal(plan["workingPrice"]) * decimal(plan["workingQuantity"])
+            risk=planned_loss(plan["workingQuantity"],plan["workingPrice"],plan["pendingBelowStopPrice"])
             print(json.dumps({"state":"PREVIEW_ONLY","requestedUSDT":args.usdt,
-                              "maximumEntryNotionalUSDT":wire(notional),**plan}))
+                              "maximumEntryNotionalUSDT":wire(notional),
+                              "estimatedPlannedLossUSDT":wire(risk),**plan}))
             return 0
         with closing(init_db(DEFAULT_DB)) as db:
             state=submit_list(db,plan,args.ref,args.usdt,credentials)

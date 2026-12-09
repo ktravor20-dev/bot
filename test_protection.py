@@ -208,3 +208,15 @@ class ProtectionTests(unittest.TestCase):
         self.assertEqual(result["status"],"FILLED")
         self.assertIn(("MANUALLY_CLOSED",),self.db.execute("SELECT state FROM protection_lists").fetchall())
         self.assertEqual(journal(self.db)["closed"][0]["reason"],"Manual close")
+
+    def test_steeper_stop_gets_smaller_size_under_one_usdt(self):
+        plan=p.prices_and_qty("ETHUSDT","25","risk-test","10","20",self.info,"3000","2999","0.001")
+        self.assertLess(p.decimal(plan["workingQuantity"])*3000,25)
+        self.assertLessEqual(p.planned_loss(plan["workingQuantity"],plan["workingPrice"],plan["pendingBelowStopPrice"]),1)
+
+    def test_order_boundary_rejects_excess_planned_loss_before_network(self):
+        unsafe={**self.params,"pendingBelowStopPrice":"2750"}
+        send=Mock()
+        with self.assertRaisesRegex(p.ProtectionError,"exceeds 1 USDT"):
+            p.submit_list(self.db,unsafe,self.ref,"15",self.creds,send)
+        send.assert_not_called()
